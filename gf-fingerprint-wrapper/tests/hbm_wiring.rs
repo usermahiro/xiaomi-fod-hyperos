@@ -60,6 +60,19 @@ fn refresh_code_cannot_inject_touches_or_write_gesture_state() {
 }
 
 #[test]
+fn library_vendor_press_codes_are_not_forwarded_twice() {
+    let hal = include_str!("../src/hal.rs");
+    let down = hal.split("pub fn on_pointer_down(").nth(1).unwrap()
+        .split("pub fn on_pointer_up(").next().unwrap();
+    assert!(down.contains("AcquiredInfo::VENDOR, 22"),
+        "the wrapper must be the single source of the press animation");
+    let notify = hal.split("FINGERPRINT_ACQUIRED => {").nth(1).unwrap()
+        .split("FINGERPRINT_TEMPLATE_ENROLLING =>").next().unwrap();
+    assert!(notify.contains("22 | 23 =>"),
+        "Goodix vendor acquired codes 22 and 23 must be dropped in the library callback");
+}
+
+#[test]
 fn hardware_hbm_never_injects_wake_keys_for_capture() {
     let hbm = include_str!("../src/hbm.rs");
     let hardware = hbm.split("fn hbm(&mut self, enabled: bool)").nth(1).unwrap()

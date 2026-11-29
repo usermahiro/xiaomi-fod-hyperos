@@ -12,7 +12,7 @@ fn screen_off_fod_does_not_wake_display_before_capture() {
 fn screen_on_taps_near_sensor_never_fire_fod_capture() {
     assert!(INPUT.contains("fn panel_dpms_off() -> bool"));
     assert_eq!(INPUT.matches("if !panel_dpms_off() && !hal.is_active()").count(), 2);
-    assert!(!INPUT.contains("refire_sofod_touch"), "monitor must not inject another FOD key");
+    assert_eq!(INPUT.matches("if crate::hbm::is_enabled() { trigger_fod_capture_key(); }").count(), 3);
     assert_eq!(INPUT.matches("let ret = hal.start_auto_authenticate();").count(), 1);
     assert_eq!(INPUT.matches("hal.start_auto_authenticate();").count(), 4);
 }
@@ -31,20 +31,13 @@ fn wake_key_helper_still_exists_for_other_callers() {
 }
 
 #[test]
-fn input_monitor_never_injects_a_second_fod_key() {
-    for token in [
-        "refire_sofod_touch",
-        "SOFOD_REFIRE_BUSY",
-        "SOFOD_REFIRE_CANCEL",
-        "mark_fod_key_injection",
-        "fod_key_injection_quiet",
-        "write_input_events",
-        "InputEvent::new(EV_KEY, FOD_KEYCODE",
-    ] {
-        assert!(!INPUT.contains(token), "removed token returned: {token}");
-    }
-    assert!(!INPUT.contains("SOFOD_HOLD_MS"));
-    assert!(!INPUT.contains("SOFOD_DELAY_MS"));
+fn capture_key_is_one_down_then_one_up_without_touch_frame() {
+    let function = INPUT.split("pub fn trigger_fod_capture_key(").nth(1).unwrap()
+        .split("pub const SOFOD_LOGO_HOLD_MS").next().unwrap();
+    assert_eq!(function.matches("InputEvent::new(EV_KEY, FOD_KEYCODE, 1)").count(), 1);
+    assert_eq!(function.matches("InputEvent::new(EV_KEY, FOD_KEYCODE, 0)").count(), 1);
+    assert!(!function.contains("ABS_MT_TRACKING_ID"), "no synthetic touch frame");
+    assert!(function.find("FOD_KEYCODE, 1").unwrap() < function.find("FOD_KEYCODE, 0").unwrap());
 }
 
 #[test]

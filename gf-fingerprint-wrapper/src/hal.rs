@@ -1272,6 +1272,10 @@ impl FingerprintHal {
                     FINGERPRINT_ACQUIRED_TOO_SLOW => (AcquiredInfo::TOO_SLOW, 0),
                     FINGERPRINT_ACQUIRED_TOO_FAST => (AcquiredInfo::TOO_FAST, 0),
                     FINGERPRINT_ACQUIRED_VENDOR => (AcquiredInfo::VENDOR, 0),
+                    22 | 23 => {
+                        log_debug!("Goodix vendor press code {} dropped; wrapper owns animation", acq_data.acquired_info);
+                        return;
+                    }
                     1001 | 1002 | 1020 => {
                         log_debug!("Vendor internal acquired event: {}", acq_data.acquired_info);
                         return;

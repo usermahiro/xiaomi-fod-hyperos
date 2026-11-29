@@ -197,3 +197,24 @@ gone. Installed binary SHA-256:
 The previous candidate is kept at
 `/data/local/tmp/fp_bridge.before-no-refire-20261129`. Awake state stayed
 `Reg(0xD0)=0`, Auto `1`, minimum `60.0`, snapshot absent.
+
+That build failed enrollment: HBM and the animation started, but no sample
+registered. The physical KEY 0xC3 arrives before HBM and before the capture
+session, so Goodix had no valid capture. The wrapper now sends one KEY 0xC3
+DOWN after HBM, holds it 350 ms, then sends one UP. It writes no touch frame
+and no extra DOWN edge.
+
+The first build with that key still played the FOD animation twice during
+enrollment. Removing the wrapper's `VENDOR 22` callback removed animation
+entirely, so that callback is required. Goodix also reports vendor acquired
+codes 22 and 23. The wrapper now drops those two codes from library
+notifications and stays the single source of the press animation. Source
+tests assert the one-DOWN-one-UP sequence, no `ABS_MT_TRACKING_ID` in the
+capture helper, and suppression of library press codes. All 26 wrapper
+tests pass and the offline build succeeds.
+
+Field check passed: enrollment registers, the animation plays once, the
+lockscreen animation is present, and screen-off authentication stays
+reliable. Installed binary SHA-256:
+`e51e60c723f2012aad3717cee8ed023c99e98e76394db98cd90d94b7b495078e`.
+Earlier candidates are kept under `/data/local/tmp/fp_bridge.before-*`.

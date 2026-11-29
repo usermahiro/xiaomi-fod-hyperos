@@ -343,6 +343,96 @@ pub fn wait_for_fod_panel_ready() -> Result<(), String> {
     Ok(())
 }
 
+const FOD_CAPTURE_KEY_HOLD_MS: u64 = 350;
+static FOD_CAPTURE_KEY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INJECT_QUIET: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+impl InputEvent {
+    fn new(type_: u16, code: u16, value: i32) -> Self {
+        Self {
+            time: libc::timeval { tv_sec: 0, tv_usec: 0 },
+            type_,
+            code,
+            value,
+        }
+    }
+}
+
+fn write_input_events(dev: &mut File, events: &[InputEvent]) -> std::io::Result<()> {
+    use std::io::Write;
+    let sz = std::mem::size_of::<InputEvent>() * events.len();
+    let bytes = unsafe { std::slice::from_raw_parts(events.as_ptr() as *const u8, sz) };
+    dev.write_all(bytes)
+}
+
+fn mark_fod_key_injection() {
+    *INJECT_QUIET.lock() = Some(std::time::Instant::now() + Duration::from_millis(200));
+}
+
+fn fod_key_injection_quiet() -> bool {
+    match *INJECT_QUIET.lock() {
+        Some(t) => std::time::Instant::now() < t,
+        None => false,
+    }
+}
+
+fn find_touchscreen_device() -> Option<String> {
+    let dir = std::fs::read_dir("/dev/input").ok()?;
+    for entry in dir.flatten() {
+        let path = entry.path();
+        if !path.file_name()?.to_string_lossy().starts_with("event") {
+            continue;
+        }
+        if let Ok(file) = OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open(&path) {
+            if get_device_name(file.as_raw_fd()) == "mtk-tpd" {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+pub fn trigger_fod_capture_key() {
+    if FOD_CAPTURE_KEY_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let Some(path) = find_touchscreen_device() else {
+        FOD_CAPTURE_KEY_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        return;
+    };
+
+    std::thread::Builder::new()
+        .name("fod_capture_key".to_string())
+        .spawn(move || {
+            let mut dev = match OpenOptions::new().write(true).open(&path) {
+                Ok(f) => f,
+                Err(_) => {
+                    FOD_CAPTURE_KEY_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+            };
+
+            mark_fod_key_injection();
+            let down = [
+                InputEvent::new(EV_KEY, FOD_KEYCODE, 1),
+                InputEvent::new(EV_SYN, SYN_REPORT, 0),
+            ];
+            let _ = write_input_events(&mut dev, &down);
+            log_info!("FOD capture: one KEY 0x{:x} DOWN", FOD_KEYCODE);
+
+            std::thread::sleep(Duration::from_millis(FOD_CAPTURE_KEY_HOLD_MS));
+
+            mark_fod_key_injection();
+            let up = [
+                InputEvent::new(EV_KEY, FOD_KEYCODE, 0),
+                InputEvent::new(EV_SYN, SYN_REPORT, 0),
+            ];
+            let _ = write_input_events(&mut dev, &up);
+            FOD_CAPTURE_KEY_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        })
+        .expect("failed to spawn fod_capture_key thread");
+}
+
 pub const SOFOD_LOGO_HOLD_MS: u64 = 5000;
 
 pub fn try_screen_off_wake_only(
@@ -417,6 +507,9 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                         )
                                     };
 
+                                    if event.type_ == EV_KEY && event.code == FOD_KEYCODE && fod_key_injection_quiet() {
+                                        continue;
+                                    }
                                     if event.type_ == EV_ABS {
                                         if event.code == ABS_MT_POSITION_X {
                                             cur_x = if event.value > 1080 { event.value / 16 } else { event.value };
@@ -477,6 +570,7 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                             }
                                                             hal.on_pointer_down(tx, ty, 0.0, 0.0);
                                                             log_info!("FOD capture state active={} hbm={}", hal.is_active(), crate::hbm::is_enabled());
+                                                            if crate::hbm::is_enabled() { trigger_fod_capture_key(); }
                                                         } else {
                                                             log_info!(
                                                                 "FOD touch rejected at ({}, {}): outside calibrated FOD area (KEY {})",
@@ -514,6 +608,7 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                         last_down_time = std::time::Instant::now();
                                                         if !hal.is_active() { hal.start_auto_authenticate(); }
                                                         hal.on_pointer_down(tx, ty, 0.0, 0.0);
+                                                        if crate::hbm::is_enabled() { trigger_fod_capture_key(); }
                                                     }
                                                 }
                                             }
@@ -590,6 +685,7 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                             is_down = true;
                             last_down_time = std::time::Instant::now();
                             hal.on_pointer_down(px, py, 0.0, 0.0);
+                            if crate::hbm::is_enabled() { trigger_fod_capture_key(); }
                         }
                     }
 

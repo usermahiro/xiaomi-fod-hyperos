@@ -38,7 +38,7 @@ build.sh                      builds both crates and assembles one vendor + odm 
 1. Framework opens an `ISession`. The wrapper starts the refresh guard: it saves the current settings, turns Auto FPS off, requests 120 Hz, and verifies the active panel mode while the screen is on.
 2. A finger reaches the FOD area. The input monitor reads KEY 195 from the touch driver and waits for the panel to leave FOD doze. It does not inject a wake key and does not write `fts_gesture_mode`.
 3. After the panel is ready, the wrapper verifies 120 Hz again and writes HBM. The HBM node can accept a write while ignoring it, so the second check matters.
-4. The touch driver's KEY 0xC3 is the only capture trigger. The wrapper does not inject another DOWN or UP event. Goodix returns the authentication or enrollment result.
+4. After HBM, the wrapper sends one KEY 0xC3 DOWN through `mtk-tpd` and releases it after 350 ms. The physical key arrives before HBM, so this one synthetic key is the capture trigger. No touch frame or extra DOWN is injected.
 5. Finger-up turns HBM off first. The refresh snapshot is restored only after HBM is off. If that write fails, the 120 Hz cap stays.
 6. `xiaomi_fod_hal` answers Xiaomi vendor calls. The wrapper and shim share one rc and one VINTF manifest.
 
@@ -47,7 +47,7 @@ build.sh                      builds both crates and assembles one vendor + odm 
 - HBM never runs at 144 Hz. Unknown or unstable panel mode rejects capture.
 - Do not write `fts_gesture_mode` or `Reg(0xD0)` from userspace. The kernel owns that register through suspend and resume. Forcing it caused duplicate taps.
 - Keep capture screen-off. Do not inject KEY_WAKEUP or KEY_POWER before authentication succeeds.
-- Do not inject KEY 0xC3 from userspace. The synthetic key created duplicate FOD animations during enrollment.
+- Inject exactly one KEY 0xC3 DOWN after HBM, then one UP. No touch frame and no extra DOWN edge. Drop Goodix acquired vendor codes 22 and 23 so the wrapper stays the single source of the press animation.
 - Turn HBM off before restoring refresh settings. Keep the cap if HBM-off fails.
 - Restore saved settings exactly, including keys that did not exist. Delete `/data/vendor_de/0/fod_refresh_snapshot` only after restore succeeds.
 - Keep the regression tests. A passing build does not prove field behavior.
