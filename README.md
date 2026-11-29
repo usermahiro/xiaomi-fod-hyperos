@@ -18,6 +18,22 @@ image rebuild — rc/VINTF snippets are included in each component.
 
 ---
 
+## Repository layout
+
+- `gf-fingerprint-wrapper/`: active Rust fingerprint HAL (`fp_bridge`),
+  display/HBM guard, input monitor, and regression tests in `tests/`.
+- `xiaomi-fod-hal/`: Xiaomi vendor-service shim, not a second HBM owner.
+- `scripts/make-patched-libgf.sh`: optional PC/ADB helper for patching the
+  Goodix library. It still calls the existing `patch_libgf_hal.py`; keep it
+  for PC deployment. It is not required for every on-device rebuild.
+- `docs/notes/`: operational notes, including [ghost-touch history](docs/notes/ghost-touch.md).
+- `docs/superpowers/specs/` and `docs/superpowers/plans/`: design and earlier
+  implementation records. Older plans describe their original scope, not
+  permission to bypass the safety rules below.
+- `.github/workflows/`: cross-build and packaging workflow.
+
+Keep `target/`, runtime logs, and local diagnostic captures out of commits.
+
 ## Why MIUI showed no enrolment / no icon
 
 `FingerprintServiceStubImpl.isFingerprintDetected()` returns `false` when
@@ -41,7 +57,22 @@ Geometry follows the panel: mtk-tpd reports 16x panel coordinates
 (`0..17279` / `0..38399` for 1080x2400), so the watcher divides by 16 before
 testing the FOD circle centred at `(540, 2178)`.
 
-## HBM policy (the "stuck HBM" fix)
+## HBM and touch safety rules
+
+- Never enable HBM at 144 Hz. Request 120 Hz with Auto temporarily disabled.
+  While the screen is on, verify the active panel mode is 120 Hz before HBM;
+  unknown mode or a failed command must reject capture.
+- Never write `fts_gesture_mode` / `Reg(0xD0)` from either daemon. The kernel
+  owns it through suspend/resume. Forcing it caused duplicate injected taps.
+- Turn HBM off before restoring refresh settings. If the HBM-off write fails,
+  retain the 120 Hz cap.
+- Restore the exact saved settings, including absent keys, after the FOD
+  session ends. Delete the snapshot only after restoration succeeds. The
+  snapshot is `/data/vendor_de/0/fod_refresh_snapshot`.
+- Preserve regression tests. A passing build does not prove on-device capture
+  reliability or safe refresh transitions.
+
+### Capture ownership
 
 HBM is **not** turned on by `extCmd(4,3)` or `setModeValue(10,1)` — MIUI sends
 those as session bookkeeping and they can outlive the actual touch. Instead:
@@ -51,10 +82,10 @@ those as session bookkeeping and they can outlive the actual touch. Instead:
 * Finger-up writes `0` **once**. No OPlus-style retry loop — the node has no
   boolean read-back, so retries only spam logs.
 * `extCmd(4,0|4)`, `setModeValue(10,0)` and session end force it off.
-* A 500 ms idle guard clears a stale `1` when no finger is down and no fresh
-  press came in within the hold window.
+* The wrapper has a 3-second HBM watchdog and rechecks refresh while HBM is on.
 * One press = one capture attempt. No hold-re-arm / duplicate auth.
-* Screen state is derived from DRM DPMS, not ColorOS custom cmd 1011 (MIUI never sends it). SOFOD works after the panel enters deep sleep.
+* Do not equate DRM DPMS `On` with an awake display: it can stay `On` in doze.
+  Screen-off capture reliability is under investigation; see validation below.
 * Re-issue one KEY 0xC3 DOWN after HBM is lit: Goodix only captures on that key, and in deep sleep the kernel FOD key fires before a session exists. Single refire, 350 ms hold — no repeated re-arm.
 * `authenticate()` no longer clears HBM (MIUI may call it after the touch already lit the panel).
 * Startup always clears HBM.
@@ -80,7 +111,23 @@ resolve to the patched copy without touching read-only `/odm`.
 
 ## Build
 
-NDK r27c, Rust target `aarch64-linux-android`:
+### On this rooted Android phone
+
+Run from the repository root, using the installed Rust toolchain and cached
+dependencies. No source move or PC is needed:
+
+```sh
+cd gf-fingerprint-wrapper
+cargo test --locked --offline
+cargo build --locked --offline
+```
+
+Binary: `gf-fingerprint-wrapper/target/debug/android-hardware-biometrics-fingerprint-service-transsion`.
+The shim can be built separately from `xiaomi-fod-hal/` with the same commands.
+
+### Cross-build on a PC
+
+Use NDK r27c and Rust target `aarch64-linux-android`:
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/android-ndk-r27c
@@ -90,7 +137,32 @@ export CARGO_TARGET_DIR=/tmp/fod-build
 (cd gf-fingerprint-wrapper && cargo build --target aarch64-linux-android --release)
 ```
 
-## Runtime test (adb root)
+## Deploy on this phone
+
+Run from `gf-fingerprint-wrapper/`. Stop the stock HAL if it is running;
+never run two IFingerprint owners. Restarting the wrapper interrupts any
+current fingerprint operation.
+
+```sh
+su -c 'setprop ctl.stop vendor.fingerprint-default'
+su -c 'pkill -x fp_bridge; sleep 1; cp target/debug/android-hardware-biometrics-fingerprint-service-transsion /data/local/tmp/fp_bridge; env LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64 nohup /data/local/tmp/fp_bridge > /data/local/tmp/fp_bridge.out 2>&1 < /dev/null &'
+```
+
+`LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64` is required on this
+phone. Inheriting Termux libraries can make `dlopen(libgf_hal.so)` fail.
+Startup attempts recovery of a saved refresh snapshot; check the logs if
+recovery fails rather than deleting the snapshot by hand.
+
+```sh
+su -c 'ps -A | grep fp_bridge; cat /sys/class/input/event4/device/device/fts_gesture_mode; settings get system is_smart_fps; settings get system min_refresh_rate; ls -l /data/vendor_de/0/fod_refresh_snapshot'
+```
+
+With the screen awake and the usual Auto profile restored, the expected
+values on this phone are `Reg(0xD0)=0`, Auto `1`, and minimum `60.0`.
+During an active FOD session the temporary cap can still be held.
+The snapshot should be absent after the session has ended successfully.
+
+### Optional PC/ADB deployment
 
 ```bash
 # 1. patched Goodix library
@@ -99,20 +171,40 @@ export CARGO_TARGET_DIR=/tmp/fod-build
 # 2. Xiaomi vendor-service shim
 adb push xiaomi-fod-hal/target/aarch64-linux-android/release/xiaomi_fod_hal \
          /data/local/tmp/xiaomi_fod_hal
-adb shell 'nohup /data/local/tmp/xiaomi_fod_hal > /data/local/tmp/fod_hal.log 2>&1 < /dev/null &'
+adb shell 'env LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64 nohup /data/local/tmp/xiaomi_fod_hal > /data/local/tmp/fod_hal.log 2>&1 < /dev/null &'
 adb shell /data/local/tmp/xiaomi_fod_hal --status
 
 # 3. fingerprint HAL wrapper (stops the stock HAL first)
 adb push gf-fingerprint-wrapper/target/aarch64-linux-android/release/\
 android-hardware-biometrics-fingerprint-service-transsion /data/local/tmp/fp_bridge
 adb shell setprop ctl.stop vendor.fingerprint-default
-adb shell 'nohup /data/local/tmp/fp_bridge > /data/local/tmp/fp_bridge.out 2>&1 < /dev/null &'
+adb shell 'env LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64 nohup /data/local/tmp/fp_bridge > /data/local/tmp/fp_bridge.out 2>&1 < /dev/null &'
 adb shell 'service list | grep biometrics.fingerprint.IFingerprint'
 ```
 
-Logs: `fod_hal.log` (file) and `adb logcat -s oplus_udfps_transsion` (wrapper).
+### Diagnostics and acceptance checks
 
-To restore the stock HAL: `adb shell setprop ctl.start vendor.fingerprint-default`.
+Wrapper messages use logcat tag `oplus_udfps_transsion`, not necessarily
+`fp_bridge.out`. Logging is gated by
+`persist.sys.xiaomifingerlog.mahiro`; set it to `true` before restarting the
+wrapper because the process caches this property.
+
+```sh
+su -c 'logcat -v threadtime -s oplus_udfps_transsion'
+```
+
+Record three deliberate, separate screen-off presses before changing capture
+logic. Record input events and panel/gesture state too: a gate may reject a
+press before any capture message is logged. After a fix, require at least
+five consecutive one-press screen-off successes. Also test ordinary awake
+taps near the sensor for duplicate input, verify `Reg(0xD0)=0` while awake,
+and check refresh restoration and snapshot removal after the session ends.
+Do not report a physical-device pass from source assertions alone.
+
+To return to the stock HAL, first end the session and confirm HBM is off and
+refresh settings are restored. Then stop `fp_bridge` before starting
+`vendor.fingerprint-default`. A forced kill does not run session cleanup;
+do not release the refresh cap or delete its snapshot while HBM may be on.
 
 ## Permanent install
 
@@ -142,12 +234,13 @@ time by the wrapper's build script) — `/data/local/tmp` is only for testing.
 under Apache-2.0.
 
 
-## Screen-off state (verified)
+## Screen-off state
 `Reg(0xD0)` in `/sys/class/input/event4/device/device/fts_gesture_mode` is the
 authoritative signal on this MTK/Transsion port (`0` = screen on, `1` = doze).
-DRM DPMS stays "On" during doze, so it cannot be used. The wrapper derives
-screen state from this node, so SOFOD responds immediately with no ColorOS
-cmd 1011 and HBM never lights while the screen is on / while scrolling.
+DRM DPMS can stay "On" during doze, so it is not sufficient by itself.
+The HAL reads the gesture register, with DRM DPMS as a fallback. The input
+monitor's separate DPMS gate is part of the screen-off investigation.
+Read this register only; never force its value from userspace.
 
 ## Division of responsibility
 - `fp_bridge` (AIDL IFingerprint wrapper) owns HBM and FOD key injection.
@@ -156,8 +249,9 @@ cmd 1011 and HBM never lights while the screen is on / while scrolling.
   (`IXiaomiFingerprint`, `ITouchFeature`). It does not drive HBM or inject keys;
   doing so caused HBM to light while scrolling with a stale session.
 
-Verified: screen-off tap produces `Authentication SUCCEEDED`; screen-on tap
-produces no HBM activity.
+Historical screen-off captures produced `Authentication SUCCEEDED`, but
+intermittent first-press failure still needs a measured fix and five-press
+hardware validation.
 
 ## FOD press animation (no SystemUI smali edits)
 MIUI only starts the pressed-icon animation when the HAL reports a vendor
