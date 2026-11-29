@@ -8,6 +8,7 @@ struct FakeDisplay {
     values: Vec<Option<String>>,
     hz: Option<f32>,
     reject_write: Option<usize>,
+    fail_snapshot_write: bool,
     fail_hbm_off: bool,
     hbm: bool,
     history: Vec<String>,
@@ -29,6 +30,7 @@ impl FakeDisplay {
 impl DisplayBackend for FakeDisplay {
     fn load_snapshot(&mut self) -> Result<Option<Vec<Option<String>>>, String> { Ok(self.journal.clone()) }
     fn save_snapshot(&mut self, values: &[Option<String>]) -> Result<(), String> {
+        if self.fail_snapshot_write { return Err("snapshot write: Permission denied".into()); }
         self.journal = Some(values.to_vec());
         Ok(())
     }
@@ -110,6 +112,20 @@ fn never_enable_hbm_on_144_or_unknown_panel_mode() {
         assert!(!guard.backend().hbm);
         assert_eq!(guard.backend().values, original);
     }
+}
+
+#[test]
+fn failed_snapshot_write_blocks_enrollment_before_settings_or_hbm() {
+    let mut backend = FakeDisplay::original();
+    let original = backend.values.clone();
+    backend.fail_snapshot_write = true;
+    let mut guard = DisplayGuard::new(backend);
+    let error = guard.begin_enrollment().unwrap_err();
+    assert!(error.contains("snapshot write: Permission denied"));
+    assert_eq!(guard.backend().values, original);
+    assert!(!guard.backend().hbm);
+    assert!(guard.backend().journal.is_none());
+    assert!(!guard.backend().history.iter().any(|event| event.starts_with("setting:") || event == "hbm:true"));
 }
 
 #[test]

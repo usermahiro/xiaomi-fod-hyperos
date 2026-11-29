@@ -238,7 +238,7 @@ impl AndroidDisplay {
     }
 }
 
-const SNAPSHOT_PATH: &str = "/data/vendor_de/0/fod_refresh_snapshot";
+const SNAPSHOT_PATH: &str = "/data/vendor_de/0/fod/fod_refresh_snapshot";
 
 fn snapshot_lines(values: &[Option<String>]) -> String {
     values.iter().map(|v| match v {

@@ -1,6 +1,25 @@
 const HAL: &str = include_str!("../src/hal.rs");
 
 #[test]
+fn snapshot_directory_is_private_and_writable_by_system_service() {
+    let display = include_str!("../src/display.rs");
+    assert!(display.contains("const SNAPSHOT_PATH: &str = \"/data/vendor_de/0/fod/fod_refresh_snapshot\";"));
+    let rc = include_str!("../../packaging/android.hardware.biometrics.fingerprint-service.rc");
+    let service = rc.split("service vendor.fingerprint-default ").nth(1).unwrap()
+        .split("\nservice ").next().unwrap();
+    assert!(service.lines().any(|line| line.trim() == "user system"));
+    let post_fs = rc.split("on post-fs-data\n").nth(1).unwrap()
+        .split("\non ").next().unwrap();
+    for command in [
+        "mkdir /data/vendor_de/0/fod 0700 system system",
+        "chown system system /data/vendor_de/0/fod",
+        "chmod 0700 /data/vendor_de/0/fod",
+    ] {
+        assert!(post_fs.lines().any(|line| line.trim() == command), "missing {command}");
+    }
+}
+
+#[test]
 fn enroll_lifecycle_owns_the_cap_and_handles_immediate_failure() {
     let enroll = HAL.split("pub fn enroll(").nth(1).unwrap().split("pub fn start_auto_authenticate").next().unwrap();
     assert!(enroll.contains("crate::hbm::begin_enrollment(timeout_sec)"));

@@ -22,6 +22,9 @@ on post-fs-data
     setprop persist.sys.block.fingerprint false
     setprop persist.vendor.fingerprint.sensor_type optical
     mkdir /data/vendor_de/0/fpdata 0700 system system
+    mkdir /data/vendor_de/0/fod 0700 system system
+    chown system system /data/vendor_de/0/fod
+    chmod 0700 /data/vendor_de/0/fod
     write /proc/fingerprint_status 1
     write /proc/gesture_function fp1
     chmod 0666 /sys/class/input/event4/device/device/fts_gesture_mode
