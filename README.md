@@ -92,10 +92,12 @@ those as session bookkeeping and they can outlive the actual touch. Instead:
 * The wrapper has a 3-second HBM watchdog and rechecks refresh while HBM is on.
 * One press = one capture attempt. No hold-re-arm / duplicate auth.
 * Do not equate DRM DPMS `On` with an awake display: it can stay `On` in doze.
-  Screen-off capture reliability is under investigation; see validation below.
-* Re-issue one KEY 0xC3 capture edge after HBM is lit: UP then DOWN, because
-  a DOWN-only write is filtered if the physical key is still held. Single
-  refire, 350 ms hold, no repeated re-arm. See the [measured investigation](docs/notes/screen-off-key-edge.md).
+  Screen-off capture now waits for the gesture's own mode exit. See the
+  [measured investigation](docs/notes/screen-off-key-edge.md).
+* Re-issue exactly one KEY 0xC3 DOWN after HBM is lit. The earlier UP/DOWN
+  pair made SystemUI play the FOD animation twice; with readiness-gated HBM
+  the physical key is already released, so one DOWN is enough. Single refire,
+  350 ms hold, no repeated re-arm.
 * `authenticate()` no longer clears HBM (MIUI may call it after the touch already lit the panel).
 * Startup always clears HBM.
 

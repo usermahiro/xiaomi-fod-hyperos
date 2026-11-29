@@ -560,10 +560,9 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
             let _ = write_input_events(&mut dev, &down_events);
 
             mark_fod_key_injection();
-            // The sleep gesture can still hold KEY 195 down; evdev drops a duplicate DOWN.
+            // HBM is written only after the panel leaves FOD doze, by which time
+            // the physical key is released. One DOWN avoids a second animation.
             let key_down = [
-                InputEvent::new(EV_KEY, FOD_KEYCODE, 0),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
                 InputEvent::new(EV_KEY, FOD_KEYCODE, 1),
                 InputEvent::new(EV_SYN, SYN_REPORT, 0),
             ];

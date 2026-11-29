@@ -31,7 +31,7 @@ fn wake_key_helper_still_exists_for_other_callers() {
 }
 
 #[test]
-fn sofod_refire_creates_a_new_key_edge_after_hbm() {
+fn sofod_refire_sends_one_key_down_after_hbm() {
     let refire = INPUT.split("pub fn refire_sofod_touch(").nth(1).unwrap()
         .split("pub fn start_screen_off_touch_monitor(").next().unwrap();
     let batch = refire.split("let key_down = [").nth(1).unwrap()
@@ -39,11 +39,9 @@ fn sofod_refire_creates_a_new_key_edge_after_hbm() {
     let events: Vec<_> = batch.lines().map(str::trim)
         .filter(|line| line.starts_with("InputEvent::new(")).collect();
     assert_eq!(events, vec![
-        "InputEvent::new(EV_KEY, FOD_KEYCODE, 0),",
-        "InputEvent::new(EV_SYN, SYN_REPORT, 0),",
         "InputEvent::new(EV_KEY, FOD_KEYCODE, 1),",
         "InputEvent::new(EV_SYN, SYN_REPORT, 0),",
-    ], "a DOWN-only refire is filtered when the physical gesture still holds KEY 195 down");
+    ], "with readiness-gated HBM the physical key is already released; an extra UP/DOWN is seen as a second touch");
     assert!(refire.find("mark_fod_key_injection();").unwrap()
         < refire.find("let key_down = [").unwrap(), "suppress feedback before either key edge");
 }

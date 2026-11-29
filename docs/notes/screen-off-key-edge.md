@@ -158,6 +158,25 @@ all 25 wrapper tests, and the offline build succeeds.
 Fix candidate SHA-256:
 `e1dcb98879c203e6a4f79b75754453f7419cdc03d5627ec48341e6cbb33fef66`.
 
-Physical five-press validation and the full ghost-touch check are still
-pending. Passing source assertions do not establish that the panel now
-lights on the first press.
+Physical validation passed on the device: five consecutive screen-off
+unlocks worked, and the duplicate FOD animation during enrolment was gone.
+The full ghost-touch acceptance check was not repeated in this final step;
+the earlier `Reg(0xD0)=0` awake check and kernel-owned gesture mode remain
+unchanged.
+
+## Follow-up: single KEY DOWN
+
+The readiness wait changed refire timing. The earlier UP/DOWN edge was
+added when HBM was written ~25 ms after finger down, while the physical key
+was still held. With the readiness gate, the record shows the physical KEY
+0xC3 released before the synthetic capture. The extra UP/DOWN was visible
+to SystemUI as a second touch and played the FOD press animation twice.
+
+The refire now writes one KEY 0xC3 DOWN. The test
+`sofod_refire_sends_one_key_down_after_hbm` failed on the two-event sequence
+before the production change. All 25 wrapper tests then passed and the
+offline build succeeded. The installed binary SHA-256 is
+`67e889ff8f1d1cdbf07794ee82d83f92c3a2eb1973b25d4505819d4d0635a6e8`;
+the previous candidate is kept at
+`/data/local/tmp/fp_bridge.before-single-keydown-20261129`. The user
+confirmed five screen-off unlocks and no duplicate enrolment animation.
