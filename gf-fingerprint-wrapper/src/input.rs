@@ -350,6 +350,24 @@ pub fn wake_display_pipeline() {
     log_info!("wake_display_pipeline: injected KEY {} pulse via {} to exit doze/sleep", code, path);
 }
 
+pub fn wait_for_fod_panel_ready() -> Result<(), String> {
+    if crate::hal::FingerprintHal::is_display_dpms_on() {
+        return Ok(());
+    }
+    // The FOD gesture itself makes the touch panel leave doze. Measured delay:
+    // 110-270 ms after finger down. Wait for that read-only signal; never write
+    // the gesture register and never inject a wake key.
+    let started = std::time::Instant::now();
+    while !crate::hal::FingerprintHal::is_display_dpms_on() {
+        if started.elapsed() >= Duration::from_millis(600) {
+            return Err("panel stayed in FOD doze for 600 ms".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    log_info!("FOD panel left doze after {}ms, verifying 120 Hz before HBM", started.elapsed().as_millis());
+    Ok(())
+}
+
 pub const SOFOD_LOGO_HOLD_MS: u64 = 5000;
 
 pub fn try_screen_off_wake_only(
@@ -542,7 +560,10 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
             let _ = write_input_events(&mut dev, &down_events);
 
             mark_fod_key_injection();
+            // The sleep gesture can still hold KEY 195 down; evdev drops a duplicate DOWN.
             let key_down = [
+                InputEvent::new(EV_KEY, FOD_KEYCODE, 0),
+                InputEvent::new(EV_SYN, SYN_REPORT, 0),
                 InputEvent::new(EV_KEY, FOD_KEYCODE, 1),
                 InputEvent::new(EV_SYN, SYN_REPORT, 0),
             ];

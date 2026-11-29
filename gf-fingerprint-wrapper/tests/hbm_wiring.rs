@@ -56,3 +56,34 @@ fn refresh_code_cannot_inject_touches_or_write_gesture_state() {
     assert!(!shim.contains("write_node(\"/sys/class/input/event4/device/device/fts_gesture_mode\""));
     assert!(shim.contains("if on {\n        tracing::warn!"), "shim must not bypass the wrapper HBM guard");
 }
+
+#[test]
+fn hardware_hbm_never_injects_wake_keys_for_capture() {
+    let hbm = include_str!("../src/hbm.rs");
+    let hardware = hbm.split("fn hbm(&mut self, enabled: bool)").nth(1).unwrap()
+        .split("struct HbmController").next().unwrap();
+    assert!(!hardware.contains("prepare_display_for_hbm"),
+        "waking the full display is not a screen-off FOD fix");
+    assert!(!hbm.contains("wake_display_pipeline"));
+}
+
+#[test]
+fn hardware_hbm_waits_for_natural_panel_readiness_then_verifies_120hz() {
+    let hbm = include_str!("../src/hbm.rs");
+    let hardware = hbm.split("fn hbm(&mut self, enabled: bool)").nth(1).unwrap()
+        .split("struct HbmController").next().unwrap();
+    let ready = hardware.find("crate::input::wait_for_fod_panel_ready()?")
+        .expect("the panel leaves FOD doze on its own; the sysfs write must wait for it");
+    let mode = hardware.find("self.display.wait_active_120hz()?")
+        .expect("doze/cached mode checks cannot authorize a real HBM write");
+    let write = hardware.find("fs::write(TRAN_LCM_HBM_STATE").unwrap();
+    assert!(ready < mode && mode < write);
+
+    let input = include_str!("../src/input.rs");
+    let wait = input.split("pub fn wait_for_fod_panel_ready(").nth(1).unwrap()
+        .split("pub const SOFOD_LOGO_HOLD_MS").next().unwrap();
+    assert!(wait.contains("crate::hal::FingerprintHal::is_display_dpms_on()"));
+    assert!(wait.contains("return Err("), "readiness must fail closed");
+    assert!(!wait.contains("std::fs::write"));
+    assert!(!wait.contains("wake_display_pipeline"));
+}

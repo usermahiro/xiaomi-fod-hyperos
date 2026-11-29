@@ -37,6 +37,10 @@ impl DisplayBackend for HardwareDisplay {
         self.display.clear_snapshot()
     }
     fn hbm(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            crate::input::wait_for_fod_panel_ready()?;
+            self.display.wait_active_120hz()?;
+        }
         let value = if enabled { b"1\n" } else { b"0\n" };
         fs::write(TRAN_LCM_HBM_STATE, value).map_err(|e| format!("HBM write: {e}"))?;
         if enabled {

@@ -62,6 +62,13 @@ testing the FOD circle centred at `(540, 2178)`.
 - Never enable HBM at 144 Hz. Request 120 Hz with Auto temporarily disabled.
   While the screen is on, verify the active panel mode is 120 Hz before HBM;
   unknown mode or a failed command must reject capture.
+- Keep capture screen-off: do not inject KEY_WAKEUP or power-key events to
+  light the full display before authentication succeeds. A wake-and-capture
+  workaround is not an acceptable screen-off fix.
+- The HBM node can ignore writes while the display is asleep without
+  returning a write error. Wait for the FOD gesture's natural gesture-mode
+  exit (read-only), then strictly verify 120 Hz before writing HBM. A failed
+  readiness or mode check must reject capture. See the [measured investigation](docs/notes/screen-off-key-edge.md).
 - Never write `fts_gesture_mode` / `Reg(0xD0)` from either daemon. The kernel
   owns it through suspend/resume. Forcing it caused duplicate injected taps.
 - Turn HBM off before restoring refresh settings. If the HBM-off write fails,
@@ -86,7 +93,9 @@ those as session bookkeeping and they can outlive the actual touch. Instead:
 * One press = one capture attempt. No hold-re-arm / duplicate auth.
 * Do not equate DRM DPMS `On` with an awake display: it can stay `On` in doze.
   Screen-off capture reliability is under investigation; see validation below.
-* Re-issue one KEY 0xC3 DOWN after HBM is lit: Goodix only captures on that key, and in deep sleep the kernel FOD key fires before a session exists. Single refire, 350 ms hold — no repeated re-arm.
+* Re-issue one KEY 0xC3 capture edge after HBM is lit: UP then DOWN, because
+  a DOWN-only write is filtered if the physical key is still held. Single
+  refire, 350 ms hold, no repeated re-arm. See the [measured investigation](docs/notes/screen-off-key-edge.md).
 * `authenticate()` no longer clears HBM (MIUI may call it after the touch already lit the panel).
 * Startup always clears HBM.
 

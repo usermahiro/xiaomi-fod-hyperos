@@ -220,10 +220,14 @@ impl AndroidDisplay {
 
     pub fn wait_120hz(&mut self) -> Result<(), String> {
         if panel_dpms_off() {
-            // Doze panel does not report a stable active mode. Settings were
-            // written; HBM itself is the light source. Do not block capture.
+            // Reserve settings in doze, whose reported mode is unstable.
+            // The hardware write still waits for readiness and strict verification.
             return Ok(());
         }
+        self.wait_active_120hz()
+    }
+
+    pub fn wait_active_120hz(&mut self) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_millis(1200);
         loop {
             let mode = command("/system/bin/cmd", &["display", "get-active-mode", "0"])?;
