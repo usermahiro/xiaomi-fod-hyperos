@@ -33,9 +33,11 @@ fn auth_session_prelocks_refresh_and_releases_on_success() {
 }
 
 #[test]
-fn capture_path_uses_minimal_settling_delays() {
+fn capture_path_keeps_only_screen_off_settle() {
     let input = include_str!("../src/input.rs");
-    assert!(input.contains("pub const SOFOD_DELAY_MS: u64 = 0;"));
+    assert!(input.contains("pub const SOFOD_SCREEN_OFF_SETTLE_MS: u64 = 20;"));
+    assert!(!input.contains("SOFOD_DELAY_MS"));
+    assert!(!input.contains("SOFOD_HOLD_MS"));
     let hbm = include_str!("../src/hbm.rs");
     assert!(hbm.contains("Duration::from_millis(10)"));
     assert!(!hbm.contains("Duration::from_millis(30)"));

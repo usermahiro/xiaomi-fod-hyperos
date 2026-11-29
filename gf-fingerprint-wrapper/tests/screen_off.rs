@@ -12,7 +12,7 @@ fn screen_off_fod_does_not_wake_display_before_capture() {
 fn screen_on_taps_near_sensor_never_fire_fod_capture() {
     assert!(INPUT.contains("fn panel_dpms_off() -> bool"));
     assert_eq!(INPUT.matches("if !panel_dpms_off() && !hal.is_active()").count(), 2);
-    assert_eq!(INPUT.matches("if crate::hbm::is_enabled() { refire_sofod_touch").count(), 2);
+    assert!(!INPUT.contains("refire_sofod_touch"), "monitor must not inject another FOD key");
     assert_eq!(INPUT.matches("let ret = hal.start_auto_authenticate();").count(), 1);
     assert_eq!(INPUT.matches("hal.start_auto_authenticate();").count(), 4);
 }
@@ -31,19 +31,20 @@ fn wake_key_helper_still_exists_for_other_callers() {
 }
 
 #[test]
-fn sofod_refire_sends_one_key_down_after_hbm() {
-    let refire = INPUT.split("pub fn refire_sofod_touch(").nth(1).unwrap()
-        .split("pub fn start_screen_off_touch_monitor(").next().unwrap();
-    let batch = refire.split("let key_down = [").nth(1).unwrap()
-        .split("];").next().unwrap();
-    let events: Vec<_> = batch.lines().map(str::trim)
-        .filter(|line| line.starts_with("InputEvent::new(")).collect();
-    assert_eq!(events, vec![
-        "InputEvent::new(EV_KEY, FOD_KEYCODE, 1),",
-        "InputEvent::new(EV_SYN, SYN_REPORT, 0),",
-    ], "with readiness-gated HBM the physical key is already released; an extra UP/DOWN is seen as a second touch");
-    assert!(refire.find("mark_fod_key_injection();").unwrap()
-        < refire.find("let key_down = [").unwrap(), "suppress feedback before either key edge");
+fn input_monitor_never_injects_a_second_fod_key() {
+    for token in [
+        "refire_sofod_touch",
+        "SOFOD_REFIRE_BUSY",
+        "SOFOD_REFIRE_CANCEL",
+        "mark_fod_key_injection",
+        "fod_key_injection_quiet",
+        "write_input_events",
+        "InputEvent::new(EV_KEY, FOD_KEYCODE",
+    ] {
+        assert!(!INPUT.contains(token), "removed token returned: {token}");
+    }
+    assert!(!INPUT.contains("SOFOD_HOLD_MS"));
+    assert!(!INPUT.contains("SOFOD_DELAY_MS"));
 }
 
 #[test]

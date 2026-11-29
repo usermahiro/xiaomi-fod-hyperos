@@ -15,18 +15,12 @@ pub const KEY_GESTURE_38: u16 = 38;
 pub const KEY_F20: u16 = 190;
 pub const KEY_F13: u16 = 183;
 pub const BTN_TOUCH: u16 = 330;
-pub const ABS_MT_SLOT: u16 = 47;
-pub const ABS_MT_TOUCH_MAJOR: u16 = 48;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 pub const SYN_REPORT: u16 = 0;
 
-pub const SOFOD_TID: i32 = 900;
-pub const SOFOD_MAJOR: i32 = 80;
-pub const SOFOD_DELAY_MS: u64 = 0;
 pub const SOFOD_SCREEN_OFF_SETTLE_MS: u64 = 20;
-pub const SOFOD_HOLD_MS: u64 = 350;
 
 pub const FOD_CENTER_X: i32 = 540;
 pub const FOD_CENTER_Y: i32 = 2172;
@@ -64,24 +58,6 @@ pub struct InputEvent {
     pub value: i32,
 }
 
-impl InputEvent {
-    pub fn new(type_: u16, code: u16, value: i32) -> Self {
-        Self {
-            time: libc::timeval { tv_sec: 0, tv_usec: 0 },
-            type_,
-            code,
-            value,
-        }
-    }
-}
-
-pub fn write_input_events(dev: &mut File, events: &[InputEvent]) -> std::io::Result<()> {
-    use std::io::Write;
-    let sz = std::mem::size_of::<InputEvent>() * events.len();
-    let bytes = unsafe { std::slice::from_raw_parts(events.as_ptr() as *const u8, sz) };
-    dev.write_all(bytes)
-}
-
 pub fn acquire_wakelock(name: &str) {
     if let Err(e) = std::fs::write("/sys/power/wake_lock", name.as_bytes()) {
         crate::log_debug!("acquire_wakelock({name}) error: {e}");
@@ -114,10 +90,9 @@ pub fn ensure_gesture_fod_enabled() {
         log_info!("Ensured /proc/gesture_function has fp1");
     }
 
-    // Do NOT write fts_gesture_mode here. The kernel sets Reg(0xD0)=1 on
-    // real suspend and clears it on resume. Forcing 1 while the screen is
-    // on makes is_display_dpms_on() read a false "screen off" and causes
-    // refire_sofod_touch() to inject duplicate touches while typing.
+    // Do NOT write fts_gesture_mode here. The kernel owns Reg(0xD0) through
+    // suspend and resume. Forcing it while the screen is on made the HAL read
+    // a false screen-off state and caused duplicate touches while typing.
 }
 
 pub fn get_fts_gesture_point() -> Option<(i32, i32)> {
@@ -381,224 +356,6 @@ pub fn try_screen_off_wake_only(
 }
 
 
-static SOFOD_REFIRE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static SOFOD_REFIRE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn cancel_sofod_refire() {
-    SOFOD_REFIRE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-pub fn find_touchscreen_device() -> Option<String> {
-    let dir = std::fs::read_dir("/dev/input").ok()?;
-    for entry in dir.flatten() {
-        let path = entry.path();
-        let file_name = path.file_name()?.to_string_lossy();
-        if !file_name.starts_with("event") {
-            continue;
-        }
-
-        if let Ok(file) = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_CLOEXEC)
-            .open(&path)
-        {
-            let name = get_device_name(file.as_raw_fd());
-            if name == "mtk-tpd" {
-                return Some(path.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
-pub struct SofodConfig {
-    pub delay_ms: u64,
-    pub hold_ms: u64,
-    pub major: i32,
-    pub tid: i32,
-}
-
-impl Default for SofodConfig {
-    fn default() -> Self {
-        Self {
-            delay_ms: SOFOD_DELAY_MS,
-            hold_ms: SOFOD_HOLD_MS,
-            major: SOFOD_MAJOR,
-            tid: SOFOD_TID,
-        }
-    }
-}
-
-pub fn load_sofod_config() -> SofodConfig {
-    let mut cfg = SofodConfig::default();
-    if let Ok(content) = std::fs::read_to_string("/data/addon/fod/sofod_touch.conf") {
-        for line in content.lines() {
-            let line = line.trim();
-            if line.starts_with('#') || line.is_empty() {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let k = k.trim();
-                let v = v.trim().trim_matches('"').trim_matches('\'');
-                match k {
-                    "DELAY" => {
-                        if let Ok(sec) = v.parse::<f64>() {
-                            cfg.delay_ms = (sec * 1000.0) as u64;
-                        }
-                    }
-                    "HOLD" => {
-                        if let Ok(sec) = v.parse::<f64>() {
-                            cfg.hold_ms = (sec * 1000.0) as u64;
-                        }
-                    }
-                    "MAJOR" => {
-                        if let Ok(m) = v.parse::<i32>() {
-                            cfg.major = m;
-                        }
-                    }
-                    "TID" => {
-                        if let Ok(t) = v.parse::<i32>() {
-                            cfg.tid = t;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    cfg
-}
-
-static INJECT_QUIET: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-
-pub fn mark_fod_key_injection() {
-    *INJECT_QUIET.lock() = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
-}
-
-pub fn fod_key_injection_quiet() -> bool {
-    match *INJECT_QUIET.lock() {
-        Some(t) => std::time::Instant::now() < t,
-        None => false,
-    }
-}
-
-pub fn inject_fod_key(value: i32) -> bool {
-    let dev_path = match find_touchscreen_device() {
-        Some(p) => p,
-        None => {
-            log_warn!("inject_fod_key: touchscreen device not found");
-            return false;
-        }
-    };
-    match OpenOptions::new().write(true).open(&dev_path) {
-        Ok(mut dev) => {
-            mark_fod_key_injection();
-            let ev = [
-                InputEvent::new(EV_KEY, FOD_KEYCODE, value),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let ok = write_input_events(&mut dev, &ev).is_ok();
-            log_info!("inject_fod_key({}) -> {} (ok={})", value, dev_path, ok);
-            ok
-        }
-        Err(e) => {
-            log_warn!("inject_fod_key: open {} failed: {e}", dev_path);
-            false
-        }
-    }
-}
-
-pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
-    if SOFOD_REFIRE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        log_info!("SOFOD refire: already active, skipping duplicate");
-        return;
-    }
-    SOFOD_REFIRE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-
-    let dev_path = find_touchscreen_device().unwrap_or_else(|| default_path.to_string());
-    let px = if px > 0 { px } else { FOD_CENTER_X };
-    let py = if py > 0 { py } else { FOD_CENTER_Y };
-
-    std::thread::Builder::new()
-        .name("sofod_refire".to_string())
-        .spawn(move || {
-            let mut dev = match OpenOptions::new().write(true).open(&dev_path) {
-                Ok(f) => f,
-                Err(e) => {
-                    log_warn!("SOFOD refire: failed to open {} for writing: {e}", dev_path);
-                    SOFOD_REFIRE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-            };
-
-            let cfg = load_sofod_config();
-
-            let panel_x = (px * 16).min(17279);
-            let panel_y = (py * 16).min(38399);
-
-            std::thread::sleep(std::time::Duration::from_millis(cfg.delay_ms));
-            if SOFOD_REFIRE_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
-                log_info!("SOFOD refire: cancelled before touch_down");
-                SOFOD_REFIRE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-                return;
-            }
-
-            log_info!(
-                "SOFOD refire: inject DOWN px=({},{}) panel=({},{}) to {}",
-                px, py, panel_x, panel_y, dev_path
-            );
-
-            let down_events = [
-                InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
-                InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, cfg.tid),
-                InputEvent::new(EV_ABS, ABS_MT_POSITION_X, panel_x),
-                InputEvent::new(EV_ABS, ABS_MT_POSITION_Y, panel_y),
-                InputEvent::new(EV_ABS, ABS_MT_TOUCH_MAJOR, cfg.major),
-                InputEvent::new(EV_KEY, BTN_TOUCH, 1),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &down_events);
-
-            mark_fod_key_injection();
-            // HBM is written only after the panel leaves FOD doze, by which time
-            // the physical key is released. One DOWN avoids a second animation.
-            let key_down = [
-                InputEvent::new(EV_KEY, FOD_KEYCODE, 1),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &key_down);
-            log_info!("SOFOD refire: inject KEY 0x{:x} DOWN (trigger Goodix capture)", FOD_KEYCODE);
-
-            let start = std::time::Instant::now();
-            let hold_dur = std::time::Duration::from_millis(cfg.hold_ms);
-            while start.elapsed() < hold_dur {
-                if SOFOD_REFIRE_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
-                    log_info!("SOFOD refire: finger lifted early, ending hold");
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-
-            log_info!("SOFOD refire: inject UP to {}", dev_path);
-            let up_events = [
-                InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
-                InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1),
-                InputEvent::new(EV_KEY, BTN_TOUCH, 0),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &up_events);
-            mark_fod_key_injection();
-            let key_up = [
-                InputEvent::new(EV_KEY, FOD_KEYCODE, 0),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &key_up);
-
-            SOFOD_REFIRE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-        })
-        .expect("failed to spawn sofod_refire thread");
-}
-
 pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
     ensure_gesture_fod_enabled();
 
@@ -660,9 +417,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                         )
                                     };
 
-                                    if event.type_ == EV_KEY && event.code == FOD_KEYCODE && fod_key_injection_quiet() {
-                                        continue; // event KEY 0xC3
-                                    }
                                     if event.type_ == EV_ABS {
                                         if event.code == ABS_MT_POSITION_X {
                                             cur_x = if event.value > 1080 { event.value / 16 } else { event.value };
@@ -670,7 +424,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             cur_y = if event.value > 2436 { event.value / 16 } else { event.value };
                                         } else if event.code == ABS_MT_TRACKING_ID {
                                             if event.value == -1 {
-                                                cancel_sofod_refire();
                                                 touch_active = false;
                                                 wake_fired = false;
                                                 pending_capture = None;
@@ -724,7 +477,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                             }
                                                             hal.on_pointer_down(tx, ty, 0.0, 0.0);
                                                             log_info!("FOD capture state active={} hbm={}", hal.is_active(), crate::hbm::is_enabled());
-                                                            if crate::hbm::is_enabled() { refire_sofod_touch(tx, ty, &path); }
                                                         } else {
                                                             log_info!(
                                                                 "FOD touch rejected at ({}, {}): outside calibrated FOD area (KEY {})",
@@ -762,7 +514,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                         last_down_time = std::time::Instant::now();
                                                         if !hal.is_active() { hal.start_auto_authenticate(); }
                                                         hal.on_pointer_down(tx, ty, 0.0, 0.0);
-                                                        if crate::hbm::is_enabled() { refire_sofod_touch(tx, ty, &path); }
                                                     }
                                                 }
                                             }
@@ -770,7 +521,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             if event.value == 1 {
                                                 touch_active = true;
                                             } else if event.value == 0 {
-                                                cancel_sofod_refire();
                                                 touch_active = false;
                                                 wake_fired = false;
                                                 pending_capture = None;
@@ -840,7 +590,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                             is_down = true;
                             last_down_time = std::time::Instant::now();
                             hal.on_pointer_down(px, py, 0.0, 0.0);
-                            refire_sofod_touch(px, py, &path);
                         }
                     }
 

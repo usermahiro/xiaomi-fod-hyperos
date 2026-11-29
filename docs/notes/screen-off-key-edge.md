@@ -180,3 +180,20 @@ offline build succeeded. The installed binary SHA-256 is
 the previous candidate is kept at
 `/data/local/tmp/fp_bridge.before-single-keydown-20261129`. The user
 confirmed five screen-off unlocks and no duplicate enrolment animation.
+
+## Refire removed
+
+After that check, the user asked to drop synthetic KEY 0xC3 injection. The
+whole refire path is gone from `src/input.rs`: the busy and cancel flags,
+config loader, key suppression window, touch writer, and all call sites.
+Tests were changed explicitly to assert that no userspace code writes another
+FOD key. `cargo test --locked --offline` passes all 25 wrapper tests and the
+offline build succeeds.
+
+The user ran a fresh field check after this change: five one-press attempts
+from screen-off worked, and the duplicate FOD animation during enrollment was
+gone. Installed binary SHA-256:
+`d9c356a123dadcffb6cfcee1b47edeb5bea94109abed9c2bf046b97d83e7ccc4`.
+The previous candidate is kept at
+`/data/local/tmp/fp_bridge.before-no-refire-20261129`. Awake state stayed
+`Reg(0xD0)=0`, Auto `1`, minimum `60.0`, snapshot absent.
