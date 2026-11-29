@@ -3,6 +3,7 @@
 include!(concat!(env!("OUT_DIR"), "/fingerprint_aidl.rs"));
 
 pub mod hal;
+pub mod display;
 pub mod hbm;
 pub mod input;
 pub mod log;

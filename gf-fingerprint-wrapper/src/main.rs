@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
 
     oplus_udfps_bridge_transsion::props::enforce();
     oplus_udfps_bridge_transsion::props::spawn_guard();
+    oplus_udfps_bridge_transsion::hbm::recover_startup();
 
     oplus_udfps_bridge_transsion::input::ensure_gesture_fod_enabled();
 

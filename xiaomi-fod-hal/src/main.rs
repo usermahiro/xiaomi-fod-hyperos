@@ -49,6 +49,10 @@ fn hbm_read() -> String {
 }
 
 fn write_hbm(on: bool, reason: &str) {
+    if on {
+        tracing::warn!("[HBM] rejected ON ({reason}): fp_bridge owns the 120 Hz guard");
+        return;
+    }
     let mut file = match OpenOptions::new().write(true).truncate(true).open(HBM_NODE) {
         Ok(f) => f,
         Err(e) => {
@@ -106,11 +110,9 @@ fn set_gesture_mode(on: bool) {
     if on {
         write_node("/proc/fingerprint_status", b"1");
         write_node("/proc/gesture_function", b"fp1");
-        write_node("/sys/class/input/event4/device/device/fts_gesture_mode", b"1");
         tracing::info!("[Gesture] FOD mode enabled");
     } else {
         write_node("/proc/fingerprint_status", b"0");
-        write_node("/sys/class/input/event4/device/device/fts_gesture_mode", b"0");
         tracing::info!("[Gesture] FOD mode disabled");
     }
 }

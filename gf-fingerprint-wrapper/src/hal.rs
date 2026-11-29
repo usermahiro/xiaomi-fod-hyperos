@@ -336,6 +336,11 @@ impl FingerprintHal {
                 log_info!("Preloaded Goodix implementation from {}", path);
                 break;
             }
+            let err = unsafe {
+                let p = libc::dlerror();
+                if p.is_null() { "unknown".to_owned() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            };
+            log_warn!("Goodix impl dlopen failed for {path}: {err}");
         }
 
         let candidate_libs = [
@@ -356,6 +361,11 @@ impl FingerprintHal {
                 log_info!("Successfully loaded fingerprint HAL library from {}", path);
                 break;
             }
+            let err = unsafe {
+                let p = libc::dlerror();
+                if p.is_null() { "unknown".to_owned() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            };
+            log_warn!("Fingerprint HAL dlopen failed for {path}: {err}");
         }
 
         if handle.is_null() {
@@ -762,7 +772,7 @@ impl FingerprintHal {
     }
 
     pub fn post_enroll(&self, challenge: u64) {
-        crate::hbm::set_hbm(false);
+        crate::hbm::finish_session();
         self.is_finger_down.store(false, Ordering::SeqCst);
         self.finger_held.store(false, Ordering::SeqCst);
         if self.is_goodix {
@@ -788,6 +798,13 @@ impl FingerprintHal {
         self.is_finger_down.store(false, Ordering::SeqCst);
         log_info!("FingerprintHal::enroll invoked");
 
+        if !crate::hbm::begin_enrollment(timeout_sec) {
+            if let Some(cb) = self.current_callback.lock().clone() {
+                let _ = cb.onError(Error::HW_UNAVAILABLE, 0);
+            }
+            return -1;
+        }
+
         if let Some(msg_send) = self.fn_silfp_msg_send {
             unsafe { msg_send(3) };
         }
@@ -799,8 +816,13 @@ impl FingerprintHal {
                 let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
                 let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
                 log_info!("[Goodix] dev.enroll invoked (gid={gid}), ret = {}", ret);
+                if ret != 0 {
+                    self.is_active.store(false, Ordering::SeqCst);
+                    crate::hbm::finish_session();
+                }
                 return ret;
             }
+            crate::hbm::finish_session();
             return -1;
         }
 
@@ -810,13 +832,22 @@ impl FingerprintHal {
             let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
             let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
             log_info!("dev.enroll invoked (gid={gid}), ret = {}", ret);
+            if ret != 0 {
+                self.is_active.store(false, Ordering::SeqCst);
+                crate::hbm::finish_session();
+            }
             ret
         } else {
+            crate::hbm::finish_session();
             -1
         }
     }
 
     pub fn start_auto_authenticate(&self) -> i32 {
+        if !crate::hbm::begin_session(20) {
+            log_warn!("Auto authenticate blocked: 120 Hz guard failed");
+            return -1;
+        }
         let ret = self.authenticate(0);
         *self.auto_session_at.lock() = Some(std::time::Instant::now());
         self.auto_session.store(true, Ordering::SeqCst);
@@ -946,7 +977,7 @@ impl FingerprintHal {
         self.finger_held.store(false, Ordering::SeqCst);
         self.rearm_gen.fetch_add(1, Ordering::SeqCst);
         self.step_captured.store(false, Ordering::SeqCst);
-        crate::hbm::set_hbm(false);
+        crate::hbm::finish_session();
         if _was_down {
             self.notify_framework_touch(false);
         }
@@ -1094,7 +1125,20 @@ impl FingerprintHal {
             crate::input::acquire_wakelock("oplus_udfps_fod_wake");
         }
 
-        crate::hbm::set_hbm(true);
+        if !crate::hbm::set_hbm(true) {
+            log_warn!("Capture aborted: panel/HBM 120 Hz guard rejected activation");
+            self.is_finger_down.store(false, Ordering::SeqCst);
+            self.finger_held.store(false, Ordering::SeqCst);
+            self.notify_framework_touch(false);
+            if let Some(cb) = self.current_callback.lock().clone() {
+                let _ = cb.onAcquired(AcquiredInfo::VENDOR, 23);
+                let _ = cb.onError(Error::HW_UNAVAILABLE, 0);
+            }
+            self.is_active.store(false, Ordering::SeqCst);
+            crate::hbm::finish_session();
+            crate::input::release_wakelock("oplus_udfps_fod_wake");
+            return;
+        }
 
         if !self.is_finger_down.load(Ordering::SeqCst) {
             log_info!("Finger lifted during optical sync delay, aborting capture");
@@ -1207,6 +1251,7 @@ impl FingerprintHal {
                     self.send_custom_cmd(10, 0, 0x10001, 0);
                     self.rearm_gen.fetch_add(1, Ordering::SeqCst);
                     log_info!("Authentication SUCCEEDED for fid {}", fid);
+                    crate::hbm::finish_session();
                     let _ = cb.onAuthenticationSucceeded(fid, &hat);
                     if self.get_screen_state() == 0 && !Self::is_display_dpms_on() {
                         log_info!("SOFOD authentication succeeded while display was fully asleep. Waking display pipeline");
@@ -1288,6 +1333,7 @@ impl FingerprintHal {
 
                 if raw_remaining == 0 {
                     log_info!("Enrollment completed successfully (final fid {})", fid);
+                    crate::hbm::finish_session();
                     self.is_active.store(false, Ordering::SeqCst);
                 self.auto_session.store(false, Ordering::SeqCst);
                     self.send_custom_cmd(10, 0, 0x10001, 0);
@@ -1335,7 +1381,7 @@ impl FingerprintHal {
             FINGERPRINT_ERROR => {
                 let err_code = unsafe { *(msg.data.as_ptr() as *const i32) };
                 self.is_finger_down.store(false, Ordering::SeqCst);
-                crate::hbm::set_hbm(false);
+                crate::hbm::finish_session();
                 self.is_active.store(false, Ordering::SeqCst);
                 self.auto_session.store(false, Ordering::SeqCst);
                 self.send_custom_cmd(10, 0, 0x10001, 0);

@@ -149,6 +149,11 @@ impl ISession for SessionService {
 
     fn r#authenticate(&self, operation_id: i64) -> rsbinder::BinderResult<Strong<dyn ICancellationSignal>> {
         log_info!("ISession::authenticate called (op_id=0x{:x})", operation_id);
+        if !crate::hbm::begin_session(20) {
+            log_warn!("Authentication blocked: 120 Hz guard failed");
+            let _ = self.cb.onError(crate::android::hardware::biometrics::fingerprint::Error::Error::HW_UNAVAILABLE, 0);
+            return Ok(BnCancellationSignal::new_binder(CancellationSignalService::new(None)));
+        }
         let hal_opt = self.get_hal();
         if let Some(ref hal) = hal_opt {
             let ret = hal.authenticate(operation_id as u64);

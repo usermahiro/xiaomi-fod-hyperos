@@ -3,6 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
+use std::time::Duration;
 use parking_lot::Mutex;
 use crate::{log_info, log_warn};
 
@@ -23,7 +24,8 @@ pub const SYN_REPORT: u16 = 0;
 
 pub const SOFOD_TID: i32 = 900;
 pub const SOFOD_MAJOR: i32 = 80;
-pub const SOFOD_DELAY_MS: u64 = 10;
+pub const SOFOD_DELAY_MS: u64 = 0;
+pub const SOFOD_SCREEN_OFF_SETTLE_MS: u64 = 20;
 pub const SOFOD_HOLD_MS: u64 = 350;
 
 pub const FOD_CENTER_X: i32 = 540;
@@ -112,14 +114,10 @@ pub fn ensure_gesture_fod_enabled() {
         log_info!("Ensured /proc/gesture_function has fp1");
     }
 
-    let fts_node = "/sys/class/input/event4/device/device/fts_gesture_mode";
-    if std::path::Path::new(fts_node).exists() {
-        if let Err(e) = std::fs::write(fts_node, b"1") {
-            if first { log_warn!("Failed to write 1 to {fts_node}: {e}"); }
-        } else if first {
-            log_info!("Ensured {fts_node} has 1");
-        }
-    }
+    // Do NOT write fts_gesture_mode here. The kernel sets Reg(0xD0)=1 on
+    // real suspend and clears it on resume. Forcing 1 while the screen is
+    // on makes is_display_dpms_on() read a false "screen off" and causes
+    // refire_sofod_touch() to inject duplicate touches while typing.
 }
 
 pub fn get_fts_gesture_point() -> Option<(i32, i32)> {
@@ -275,6 +273,12 @@ pub fn find_wake_key_device() -> Option<(File, String)> {
     }
 
     find_power_key_device()
+}
+
+fn panel_dpms_off() -> bool {
+    std::fs::read_to_string("/sys/class/drm/card0-DSI-1/dpms")
+        .map(|s| s.trim().eq_ignore_ascii_case("off"))
+        .unwrap_or(false)
 }
 
 pub fn wake_display_pipeline() {
@@ -665,6 +669,9 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                     } else if event.type_ == EV_KEY {
                                         if event.code == FOD_KEYCODE || event.code == KEY_GESTURE_38 {
                                             if event.value == 1 {
+                                                if !panel_dpms_off() && !hal.is_active() {
+                                                    continue; // normal screen-on tap near sensor
+                                                }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
@@ -677,13 +684,13 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                             if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, tx, ty) {
                                                                 continue;
                                                             }
-                                                            if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                                wake_display_pipeline();
-                                                                for _ in 0..40 {
-                                                                    if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                                                }
-                                                            }
+                                                            log_info!(
+                                                                "FOD key down dpms_off={} active={} at ({}, {})",
+                                                                panel_dpms_off(), hal.is_active(), tx, ty
+                                                            );
+                                                            // Screen-off FOD: HBM is the light source. Do not wait for
+                                                            // DPMS/wake first, that delay breaks the capture window.
+                                                            std::thread::sleep(Duration::from_millis(SOFOD_SCREEN_OFF_SETTLE_MS));
                                                             acquire_wakelock("oplus_udfps_fod_wake");
                                                             log_info!(
                                                                 "FOD touch detected in sleep at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
@@ -691,8 +698,13 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                             );
                                                             is_down = true;
                                                             last_down_time = std::time::Instant::now();
+                                                            if !hal.is_active() {
+                                                                let ret = hal.start_auto_authenticate();
+                                                                log_info!("FOD auto auth start ret={ret}, active={}", hal.is_active());
+                                                            }
                                                             hal.on_pointer_down(tx, ty, 0.0, 0.0);
-                                                            refire_sofod_touch(tx, ty, &path);
+                                                            log_info!("FOD capture state active={} hbm={}", hal.is_active(), crate::hbm::is_enabled());
+                                                            if crate::hbm::is_enabled() { refire_sofod_touch(tx, ty, &path); }
                                                         } else {
                                                             log_info!(
                                                                 "FOD touch rejected at ({}, {}): outside calibrated FOD area (KEY {})",
@@ -707,6 +719,9 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             }
                                         } else if event.code == KEY_F20 || event.code == KEY_F13 {
                                             if event.value == 1 {
+                                                if !panel_dpms_off() && !hal.is_active() {
+                                                    continue; // normal screen-on tap near sensor
+                                                }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
@@ -717,23 +732,17 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                         if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, tx, ty) {
                                                             continue;
                                                         }
-                                                        if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                            wake_display_pipeline();
-                                                            std::thread::sleep(std::time::Duration::from_millis(60));
-                                                            for _ in 0..40 {
-                                                                if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                                std::thread::sleep(std::time::Duration::from_millis(25));
-                                                            }
-                                                        }
-                                                        acquire_wakelock("oplus_udfps_fod_wake");
+                                                        // Screen-off FOD: capture first, no DPMS wake wait.
+                                                        std::thread::sleep(Duration::from_millis(SOFOD_SCREEN_OFF_SETTLE_MS)); acquire_wakelock("oplus_udfps_fod_wake");
                                                         log_info!(
                                                             "FOD gesture pulse detected in sleep at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
                                                             tx, ty, event.code, hal.get_screen_state()
                                                         );
                                                         is_down = true;
                                                         last_down_time = std::time::Instant::now();
+                                                        if !hal.is_active() { hal.start_auto_authenticate(); }
                                                         hal.on_pointer_down(tx, ty, 0.0, 0.0);
-                                                        refire_sofod_touch(tx, ty, &path);
+                                                        if crate::hbm::is_enabled() { refire_sofod_touch(tx, ty, &path); }
                                                     }
                                                 }
                                             }
@@ -756,22 +765,16 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             }
                                         }
                                     } else if event.type_ == EV_SYN && event.code == 0 {
-                                        if touch_active && !is_down && hal.get_screen_state() != 1 {
+                                        if touch_active && !is_down && (panel_dpms_off() || hal.is_active()) {
                                             if is_inside_fod_area(cur_x, cur_y) {
                                                 if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, cur_x, cur_y) {
                                                     continue;
                                                 }
-                                                if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                    wake_display_pipeline();
-                                                    std::thread::sleep(std::time::Duration::from_millis(60));
-                                                    for _ in 0..40 {
-                                                        if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                        std::thread::sleep(std::time::Duration::from_millis(25));
-                                                    }
-                                                }
+                                                // Screen-off FOD: capture first, no DPMS wake wait.
                                                 log_info!("FOD touch coordinate confirmed via SYN_REPORT at ({}, {}) -> activating HBM and capture", cur_x, cur_y);
                                                 is_down = true;
                                                 last_down_time = std::time::Instant::now();
+                                                if !hal.is_active() { hal.start_auto_authenticate(); }
                                                 hal.on_pointer_down(cur_x, cur_y, 0.0, 0.0);
                                             }
                                         }
@@ -812,7 +815,7 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                 log_info!("SOFOD fake: framework session not active after {}ms -> starting authenticate", waited);
                                 hal.start_auto_authenticate();
                             }
-                            acquire_wakelock("oplus_udfps_fod_wake");
+                            std::thread::sleep(Duration::from_millis(SOFOD_SCREEN_OFF_SETTLE_MS)); acquire_wakelock("oplus_udfps_fod_wake");
                             log_info!("SOFOD fake: display on, finger still held at ({}, {}) -> auto capture", px, py);
                             is_down = true;
                             last_down_time = std::time::Instant::now();
