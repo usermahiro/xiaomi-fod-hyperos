@@ -62,7 +62,7 @@ jobs:
       - name: Verify package layout
         run: |
           ZIP="out/xos16-fod-package.zip"
-          unzip -Z1 "$ZIP" > /tmp/package-files.txt
+          unzip -Z1 "$ZIP" | grep -v '/$' > /tmp/package-files.txt
           cat /tmp/package-files.txt
           TOP=$(cut -d/ -f1 /tmp/package-files.txt | sort -u | tr '\n' ' ')
           [ "$TOP" = "odm vendor " ] || { echo "Unexpected top level: $TOP"; exit 1; }
