@@ -1,10 +1,17 @@
-service vendor.fingerprint-default /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.transsion default
+service vendor.fingerprint-default /vendor/bin/hw/android-hardware-biometrics-fingerprint-service default
     class hal
     user system
     group system input uhid wakelock
     capabilities BLOCK_SUSPEND WAKE_ALARM
     interface aidl android.hardware.biometrics.fingerprint.IFingerprint/default
     writepid /dev/cpuset/system-background/tasks
+
+service xiaomi_fod_hal /vendor/bin/hw/xiaomi_fod_hal
+    class late_start
+    user system
+    group system input
+    interface aidl vendor.xiaomi.hardware.fingerprintextension.IXiaomiFingerprint/default
+    interface aidl vendor.xiaomi.hw.touchfeature.ITouchFeature/default
 
 on early-boot
     setprop vendor.fingerprint.aidl.support 1
@@ -13,10 +20,6 @@ on early-boot
 on post-fs-data
     setprop vendor.fingerprint.aidl.support 1
     setprop persist.sys.block.fingerprint false
-    # Lives in /data/property and is wiped by a format data. Without it SystemUI
-    # falls back to the rear fingerprint layout while the sensor keeps working,
-    # because this HAL's touch target is a constant. The HAL also enforces it at
-    # startup; this line covers the case where SELinux denies the HAL's write.
     setprop persist.vendor.fingerprint.sensor_type optical
     mkdir /data/vendor_de/0/fpdata 0700 system system
     write /proc/fingerprint_status 1
@@ -26,3 +29,4 @@ on post-fs-data
 
 on property:sys.boot_completed=1
     start vendor.fingerprint-default
+    start xiaomi_fod_hal

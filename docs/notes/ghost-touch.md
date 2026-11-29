@@ -38,16 +38,13 @@ Prerequisites: Android NDK r27c, Rust with `aarch64-linux-android` target.
 
 ```sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r27c
-export CARGO_TARGET_DIR=/tmp/fod-build
-
-(cd xiaomi-fod-hal && cargo build --target aarch64-linux-android --release)
-(cd gf-fingerprint-wrapper && cargo build --target aarch64-linux-android --release)
+bash build.sh release
 ```
 
-Binaries:
+Binaries in the package:
 
-- `xiaomi-fod-hal/target/aarch64-linux-android/release/xiaomi_fod_hal`
-- `gf-fingerprint-wrapper/target/aarch64-linux-android/release/android-hardware-biometrics-fingerprint-service-transsion`
+- `out/vendor/bin/hw/xiaomi_fod_hal`
+- `out/vendor/bin/hw/android-hardware-biometrics-fingerprint-service`
 
 ## Test from /data/local/tmp (no reflash)
 
@@ -57,7 +54,7 @@ Binaries:
 adb push xiaomi-fod-hal/target/aarch64-linux-android/release/xiaomi_fod_hal /data/local/tmp/xiaomi_fod_hal
 adb shell 'env LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64 nohup /data/local/tmp/xiaomi_fod_hal > /data/local/tmp/fod_hal.log 2>&1 < /dev/null &'
 
-adb push gf-fingerprint-wrapper/target/aarch64-linux-android/release/android-hardware-biometrics-fingerprint-service-transsion /data/local/tmp/fp_bridge
+adb push out/vendor/bin/hw/android-hardware-biometrics-fingerprint-service /data/local/tmp/fp_bridge
 adb shell setprop ctl.stop vendor.fingerprint-default
 adb shell 'env LD_LIBRARY_PATH=/system/lib64:/odm/lib64:/vendor/lib64 nohup /data/local/tmp/fp_bridge > /data/local/tmp/fp_bridge.out 2>&1 < /dev/null &'
 ```
@@ -81,13 +78,11 @@ adb shell setprop ctl.start vendor.fingerprint-default
 
 `/vendor` is erofs (read-only), so rebuild the vendor image:
 
-- Replace the two binaries above in `/vendor/bin/hw/`.
-- Use `xiaomi-fod-hal/init/xiaomi-fod-hal.rc`,
-  `xiaomi-fod-hal/manifest_xiaomi_fod.xml`,
-  `gf-fingerprint-wrapper/android.hardware.biometrics.fingerprint-service.transsion.rc`,
-  `gf-fingerprint-wrapper/manifest_fingerprint_transsion.xml`.
-- Disable stock `fingerprint-default.rc` / `android.hardware.biometrics.fingerprint-service.rc`.
-- Put patched `libgf_hal.so` in `odm/lib64/` (script: `scripts/make-patched-libgf.sh`).
+- Flash `out/xos16-fod-package.zip`, or copy its files into the vendor/odm overlay.
+- Use `packaging/android.hardware.biometrics.fingerprint-service.rc` and
+  `packaging/manifest_fingerprint.xml`. They cover both daemons.
+- Disable stock fingerprint rc and manifest entries in the target ROM.
+- Keep patched `libgf_hal.so` in `odm/lib64/`.
 
 ## Rollback
 
