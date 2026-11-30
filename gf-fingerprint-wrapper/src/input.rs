@@ -665,6 +665,10 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                     } else if event.type_ == EV_KEY {
                                         if event.code == FOD_KEYCODE || event.code == KEY_GESTURE_38 {
                                             if event.value == 1 {
+                                                // One press reaches us as KEY and as SYN_REPORT.
+                                                // Only the first path may start capture; the
+                                                // rest would auto-start a second auth session.
+                                                if is_down { continue; }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
@@ -707,6 +711,7 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             }
                                         } else if event.code == KEY_F20 || event.code == KEY_F13 {
                                             if event.value == 1 {
+                                                if is_down { continue; }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
