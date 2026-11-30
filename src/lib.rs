@@ -1,6 +1,7 @@
-#![allow(non_snake_case)]
+#![allow(non_upper_case_globals, non_snake_case, dead_code, non_camel_case_types)]
 
 include!(concat!(env!("OUT_DIR"), "/fingerprint_aidl.rs"));
+include!(concat!(env!("OUT_DIR"), "/xiaomi_fod_aidl.rs"));
 
 pub mod hal;
 pub mod hbm;
@@ -8,6 +9,7 @@ pub mod input;
 pub mod log;
 pub mod props;
 pub mod service;
+pub mod xiaomi_fod;
 
 pub const SERVICE_NAME: &str = "android.hardware.biometrics.fingerprint.IFingerprint/default";
 pub const INTERFACE_HASH: &str = "637371b53fb7faf9bd43aa51b72c23852d6e6d96";

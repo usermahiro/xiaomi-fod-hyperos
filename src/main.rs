@@ -60,6 +60,10 @@ fn main() -> anyhow::Result<()> {
         SERVICE_NAME
     );
 
+    if let Err(e) = oplus_udfps_bridge_transsion::xiaomi_fod::register_services() {
+        log_error!("Failed to register Xiaomi FOD vendor services: {e}");
+    }
+
     std::thread::spawn(|| {
         log_info!("Initializing FingerprintHal and background listeners...");
         match oplus_udfps_bridge_transsion::hal::FingerprintHal::get_instance() {

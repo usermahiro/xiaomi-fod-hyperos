@@ -213,18 +213,17 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/vendor/bin/hw"
 mkdir -p "$OUT_DIR/vendor/etc/init"
 mkdir -p "$OUT_DIR/vendor/etc/vintf/manifest"
-
-cp -f "$BIN" "$OUT_DIR/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.transsion"
-chmod 0755 "$OUT_DIR/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.transsion"
+mkdir -p "$OUT_DIR/odm/etc/init"
+mkdir -p "$OUT_DIR/odm/etc/vintf/manifest"
 
 cp -f "$BIN" "$OUT_DIR/vendor/bin/hw/android.hardware.biometrics.fingerprint-service"
 chmod 0755 "$OUT_DIR/vendor/bin/hw/android.hardware.biometrics.fingerprint-service"
 
-cp -f "${SCRIPT_DIR}/android.hardware.biometrics.fingerprint-service.transsion.rc" "$OUT_DIR/vendor/etc/init/"
-chmod 0644 "$OUT_DIR/vendor/etc/init/android.hardware.biometrics.fingerprint-service.transsion.rc"
+cp -f "${SCRIPT_DIR}/config/fingerprint-default.rc" "$OUT_DIR/odm/etc/init/fingerprint-default.rc"
+chmod 0644 "$OUT_DIR/odm/etc/init/fingerprint-default.rc"
 
-cp -f "${SCRIPT_DIR}/manifest_fingerprint_transsion.xml" "$OUT_DIR/vendor/etc/vintf/manifest/"
-chmod 0644 "$OUT_DIR/vendor/etc/vintf/manifest/manifest_fingerprint_transsion.xml"
+cp -f "${SCRIPT_DIR}/config/manifest_fingerprint_transsion.xml" "$OUT_DIR/odm/etc/vintf/manifest/manifest_fingerprint_transsion.xml"
+chmod 0644 "$OUT_DIR/odm/etc/vintf/manifest/manifest_fingerprint_transsion.xml"
 
 echo '<manifest version="1.0" type="device"/>' > "$OUT_DIR/vendor/etc/vintf/manifest/android.hardware.biometrics.fingerprint@2.1-service-mediatek.xml"
 echo '<manifest version="1.0" type="device"/>' > "$OUT_DIR/vendor/etc/vintf/manifest/android.hardware.biometrics.fingerprint@2.3-service.transsion.xml"
@@ -246,7 +245,7 @@ if [ -f "${SCRIPT_DIR}/libsl_fp_impl.so" ] && [ -f "${SCRIPT_DIR}/patch_libsl_fp
     fi
 fi
 
-cp -f "${SCRIPT_DIR}/patch_libgf_hal.py" "$OUT_DIR/" 2>/dev/null || true
+cp -f "${SCRIPT_DIR}/scripts/patch_libgf_hal.py" "$OUT_DIR/" 2>/dev/null || true
 
 ODM_SRC="${SCRIPT_DIR}/prebuilt"
 if [ -d "$ODM_SRC" ]; then
@@ -258,13 +257,13 @@ if [ -d "$ODM_SRC" ]; then
 
     PATCH_ARGS=(--delay-us "$FOD_DELAY_US")
     [ "$PATCH_STRICT" = "1" ] && PATCH_ARGS+=(--strict)
-    python3 -I "${SCRIPT_DIR}/patch_libgf_hal.py" "$ODM_SRC/lib64/libgf_hal.so" \
+    python3 -I "${SCRIPT_DIR}/scripts/patch_libgf_hal.py" "$ODM_SRC/lib64/libgf_hal.so" \
         -o "$OUT_DIR/odm/lib64/libgf_hal.so" "${PATCH_ARGS[@]}"
 
     if cmp -s "$ODM_SRC/lib64/libgf_hal.so" "$OUT_DIR/odm/lib64/libgf_hal.so"; then
         log_error "patched libgf_hal.so is identical to original"; exit 1
     fi
-    python3 -I "${SCRIPT_DIR}/patch_libgf_hal.py" "$OUT_DIR/odm/lib64/libgf_hal.so" \
+    python3 -I "${SCRIPT_DIR}/scripts/patch_libgf_hal.py" "$OUT_DIR/odm/lib64/libgf_hal.so" \
         --delay-us "$FOD_DELAY_US" --check | grep -q "0 instructions to change" \
         || { log_error "patch re-verification failed"; exit 1; }
 

@@ -21,8 +21,8 @@ fn main() {
                 "                        pub(crate) const r#getInterfaceVersion: rsbinder::TransactionCode = 16777215;".to_string()
             } else if line.contains("const r#getInterfaceHash:") {
                 "                        pub(crate) const r#getInterfaceHash: rsbinder::TransactionCode = 16777214;".to_string()
-            } else if line.contains("#![allow(non_upper_case_globals, non_snake_case, dead_code)]") {
-                line.replace("dead_code", "dead_code, non_camel_case_types")
+            } else if line.contains("#![allow(") {
+                String::new()
             } else {
                 line.to_string()
             }
@@ -102,4 +102,30 @@ fn main() {
     }
 
     fs::write(&out_file, patched).expect("failed to write patched bindings");
+
+    println!("cargo:rerun-if-changed=aidl_xiaomi");
+    let xiaomi_out = PathBuf::from(&out_dir).join("xiaomi_fod_aidl.rs");
+    rsbinder_aidl::Builder::new()
+        .source(&PathBuf::from("aidl_xiaomi"))
+        .output(&xiaomi_out)
+        .generate()
+        .expect("failed to generate Xiaomi FOD AIDL bindings");
+
+    let xiaomi_gen = fs::read_to_string(&xiaomi_out).expect("failed to read Xiaomi FOD bindings");
+    let xiaomi_patched = xiaomi_gen
+        .lines()
+        .map(|line| {
+            if line.contains("const r#getInterfaceVersion:") {
+                "                        pub(crate) const r#getInterfaceVersion: rsbinder::TransactionCode = 16777215;".to_string()
+            } else if line.contains("const r#getInterfaceHash:") {
+                "                        pub(crate) const r#getInterfaceHash: rsbinder::TransactionCode = 16777214;".to_string()
+            } else if line.contains("#![allow(") {
+                String::new()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&xiaomi_out, xiaomi_patched).expect("failed to write patched Xiaomi FOD bindings");
 }

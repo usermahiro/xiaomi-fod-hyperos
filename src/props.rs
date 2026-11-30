@@ -28,6 +28,13 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("persist.vendor.fingerprint.optical.iconlocation", "228"),
     ("persist.vendor.fingerprint.optical.sensorlocation", "540::2172"),
     ("persist.vendor.fingerprint.optical.iconnumber", "5"),
+    ("ro.hardware.fp.fod", "1"),
+    ("ro.hardware.fp.fod.c", "1"),
+    ("ro.hardware.fp.fod.location", "low"),
+    ("ro.vendor.localhbm.enable", "1"),
+    ("persist.vendor.sys.fp.fod.location.X_Y", "540,2178"),
+    ("persist.vendor.sys.fp.fod.size.width_height", "220,220"),
+    ("persist.vendor.sys.fp.vendor", "goodix"),
 ];
 
 const GUARD_INTERVAL: Duration = Duration::from_secs(5);

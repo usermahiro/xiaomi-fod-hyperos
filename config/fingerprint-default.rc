@@ -1,9 +1,11 @@
-service vendor.fingerprint-default /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.transsion default
+service vendor.fingerprint-default /vendor/bin/hw/android.hardware.biometrics.fingerprint-service default
     class hal
     user system
     group system input uhid wakelock
     capabilities BLOCK_SUSPEND WAKE_ALARM
     interface aidl android.hardware.biometrics.fingerprint.IFingerprint/default
+    interface aidl vendor.xiaomi.hardware.fingerprintextension.IXiaomiFingerprint/default
+    interface aidl vendor.xiaomi.hw.touchfeature.ITouchFeature/default
     writepid /dev/cpuset/system-background/tasks
 
 on early-boot
@@ -18,11 +20,24 @@ on post-fs-data
     # because this HAL's touch target is a constant. The HAL also enforces it at
     # startup; this line covers the case where SELinux denies the HAL's write.
     setprop persist.vendor.fingerprint.sensor_type optical
+    setprop persist.vendor.sys.fp.vendor goodix
     mkdir /data/vendor_de/0/fpdata 0700 system system
+    chown system system /dev/goodix_fp
+    chmod 0666 /dev/goodix_fp
+    chown system system /sys/kernel/tran_display/lcm_hbm_state
+    chmod 0666 /sys/kernel/tran_display/lcm_hbm_state
     write /proc/fingerprint_status 1
     write /proc/gesture_function fp1
+    chmod 0666 /proc/fingerprint_status
+    chmod 0666 /proc/gesture_function
     chmod 0666 /sys/class/input/event4/device/device/fts_gesture_mode
     chmod 0666 /sys/class/input/event3/device/device/fts_gesture_mode
+
+on boot
+    chown system system /dev/goodix_fp
+    chmod 0666 /dev/goodix_fp
+    chown system system /sys/kernel/tran_display/lcm_hbm_state
+    chmod 0666 /sys/kernel/tran_display/lcm_hbm_state
 
 on property:sys.boot_completed=1
     start vendor.fingerprint-default
