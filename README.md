@@ -49,7 +49,7 @@ build.sh                      builds both crates and assembles one vendor + odm 
 - Keep capture screen-off. Do not inject KEY_WAKEUP or KEY_POWER before authentication succeeds.
 - Inject exactly one KEY 0xC3 DOWN after HBM, then one UP. No touch frame and no extra DOWN edge. Drop Goodix acquired vendor codes 22 and 23 so the wrapper stays the single source of the press animation.
 - Turn HBM off before restoring refresh settings. Keep the cap if HBM-off fails.
-- Restore saved settings exactly, including keys that did not exist. Delete `/data/vendor_de/0/fod/fod_refresh_snapshot` only after restore succeeds.
+- Restore saved settings exactly, including keys that did not exist. Delete `/data/vendor_de/0/fpdata/fod_refresh_snapshot` only after restore succeeds.
 - Keep the regression tests. A passing build does not prove field behavior.
 
 The measured reason for the screen-off fix is in [docs/notes/screen-off-key-edge.md](docs/notes/screen-off-key-edge.md). The earlier ghost-touch finding is in [docs/notes/ghost-touch.md](docs/notes/ghost-touch.md).
@@ -94,13 +94,6 @@ odm/lib64/hw/gf_fingerprint.default.so
 
 ## Deploy on this phone for testing
 
-Install the updated init rc with the new binary, then reboot. Its `post-fs-data`
-section creates `/data/vendor_de/0/fod` as `0700 system:system`, so the service can
-save the refresh snapshot while running as `system`. Do not make
-`/data/vendor_de/0` writable by the service. If the old
-`/data/vendor_de/0/fod_refresh_snapshot` exists, let the old build recover the saved
-settings before upgrading; do not delete it blindly.
-
 Build the wrapper locally, then install it as `fp_bridge`:
 
 ```sh
@@ -115,7 +108,7 @@ su -c 'pkill -x fp_bridge; sleep 1; cp target/debug/android-hardware-biometrics-
 Check state after restart:
 
 ```sh
-su -c 'ps -A | grep -E "fp_bridge|xiaomi_fod_hal"; cat /sys/class/input/event4/device/device/fts_gesture_mode; settings get system is_smart_fps; settings get system min_refresh_rate; ls -l /data/vendor_de/0/fod/fod_refresh_snapshot'
+su -c 'ps -A | grep -E "fp_bridge|xiaomi_fod_hal"; cat /sys/class/input/event4/device/device/fts_gesture_mode; settings get system is_smart_fps; settings get system min_refresh_rate; ls -l /data/vendor_de/0/fpdata/fod_refresh_snapshot'
 ```
 
 Awake state on this phone: `Reg(0xD0)=0`, Auto FPS `1`, minimum `60.0`, snapshot absent.

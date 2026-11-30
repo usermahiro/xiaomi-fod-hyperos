@@ -51,7 +51,11 @@ impl<B: DisplayBackend> DisplayGuard<B> {
         {
             let snapshot = (0..SETTINGS.len())
                 .map(|i| self.backend.get(i)).collect::<Result<Vec<_>, _>>()?;
-            self.backend.save_snapshot(&snapshot)?;
+            // The on-disk snapshot only enables crash recovery. Never let a
+            // failed write block enrollment/auth: keep the in-memory copy.
+            if let Err(e) = self.backend.save_snapshot(&snapshot) {
+                crate::log_warn!("refresh snapshot not persisted (no crash recovery): {e}");
+            }
             self.saved = Some(snapshot);
         }
         for (index, setting) in SETTINGS.iter().enumerate() {
@@ -238,7 +242,9 @@ impl AndroidDisplay {
     }
 }
 
-const SNAPSHOT_PATH: &str = "/data/vendor_de/0/fod/fod_refresh_snapshot";
+// Must live inside fpdata (0700 system:system, created by init). The parent
+// /data/vendor_de/0 is not writable by uid system -> EACCES (os error 13).
+const SNAPSHOT_PATH: &str = "/data/vendor_de/0/fpdata/fod_refresh_snapshot";
 
 fn snapshot_lines(values: &[Option<String>]) -> String {
     values.iter().map(|v| match v {
