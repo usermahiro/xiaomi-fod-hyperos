@@ -37,6 +37,7 @@ fn set_gesture_mode(on: bool) {
         log_info!("[XiaomiFOD] FOD gesture mode enabled");
     } else {
         write_node("/proc/fingerprint_status", b"0");
+        crate::hbm::release_fps_gate();
         log_info!("[XiaomiFOD] FOD gesture mode disabled");
     }
 }
