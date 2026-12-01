@@ -666,6 +666,10 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                     } else if event.type_ == EV_KEY {
                                         if event.code == FOD_KEYCODE || event.code == KEY_GESTURE_38 {
                                             if event.value == 1 {
+                                                let screen_state = hal.get_screen_state();
+                                                if screen_state == 1 && !hal.is_active() {
+                                                    continue;
+                                                }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
@@ -685,15 +689,19 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                                     std::thread::sleep(std::time::Duration::from_millis(25));
                                                                 }
                                                             }
-                                                            acquire_wakelock("mahiro_udfps_fod_wake");
+                                                            if screen_state != 1 {
+                                                                acquire_wakelock("mahiro_udfps_fod_wake");
+                                                            }
                                                             log_debug!(
-                                                                "FOD touch detected in sleep at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
-                                                                tx, ty, event.code, hal.get_screen_state()
+                                                                "FOD touch detected at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
+                                                                tx, ty, event.code, screen_state
                                                             );
                                                             is_down = true;
                                                             last_down_time = std::time::Instant::now();
                                                             hal.on_pointer_down(tx, ty, 0.0, 0.0);
-                                                            refire_sofod_touch(tx, ty, &path);
+                                                            if screen_state != 1 {
+                                                                refire_sofod_touch(tx, ty, &path);
+                                                            }
                                                         } else {
                                                             log_debug!(
                                                                 "FOD touch rejected at ({}, {}): outside calibrated FOD area (KEY {})",
@@ -708,6 +716,10 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             }
                                         } else if event.code == KEY_F20 || event.code == KEY_F13 {
                                             if event.value == 1 {
+                                                let screen_state = hal.get_screen_state();
+                                                if screen_state == 1 && !hal.is_active() {
+                                                    continue;
+                                                }
                                                 let target = if cur_x >= 0 && cur_y >= 0 {
                                                     Some((cur_x, cur_y))
                                                 } else {
@@ -726,15 +738,19 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                                 std::thread::sleep(std::time::Duration::from_millis(25));
                                                             }
                                                         }
-                                                        acquire_wakelock("mahiro_udfps_fod_wake");
+                                                        if screen_state != 1 {
+                                                            acquire_wakelock("mahiro_udfps_fod_wake");
+                                                        }
                                                         log_debug!(
-                                                            "FOD gesture pulse detected in sleep at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
-                                                            tx, ty, event.code, hal.get_screen_state()
+                                                            "FOD gesture pulse detected at ({}, {}) (KEY {}, screen_state={}) -> activating HBM and capture",
+                                                            tx, ty, event.code, screen_state
                                                         );
                                                         is_down = true;
                                                         last_down_time = std::time::Instant::now();
                                                         hal.on_pointer_down(tx, ty, 0.0, 0.0);
-                                                        refire_sofod_touch(tx, ty, &path);
+                                                        if screen_state != 1 {
+                                                            refire_sofod_touch(tx, ty, &path);
+                                                        }
                                                     }
                                                 }
                                             }
