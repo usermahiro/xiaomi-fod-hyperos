@@ -5,9 +5,6 @@ use parking_lot::Mutex;
 use crate::{log_info, log_warn};
 
 const TRAN_LCM_HBM_STATE: &str = "/sys/kernel/tran_display/lcm_hbm_state";
-const OPLUS_DISPLAY_DIR: &str = "/data/addon/oplus_display";
-const OPLUS_DISPLAY_HBM: &str = "/data/addon/oplus_display/hbm";
-const OPLUS_DISPLAY_FPPRESS: &str = "/data/addon/oplus_display/notify_fppress";
 
 const HBM_SAFETY_TIMEOUT_MS: u64 = 3_000;
 struct HbmController {
@@ -44,18 +41,6 @@ impl HbmController {
         }
     }
 
-    fn write_addon(&self, enabled: bool) {
-        let _ = fs::create_dir_all(OPLUS_DISPLAY_DIR);
-        let value = if enabled { b"1\n" } else { b"0\n" };
-        if enabled {
-            let _ = fs::write(OPLUS_DISPLAY_FPPRESS, value);
-            let _ = fs::write(OPLUS_DISPLAY_HBM, value);
-        } else {
-            let _ = fs::write(OPLUS_DISPLAY_HBM, value);
-            let _ = fs::write(OPLUS_DISPLAY_FPPRESS, value);
-        }
-    }
-
     fn write(&mut self, enabled: bool) {
         let generation = HBM_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         if enabled {
@@ -66,8 +51,6 @@ impl HbmController {
         }
 
         self.write_node(enabled);
-
-        self.write_addon(enabled);
 
         let changed = self.is_enabled != enabled;
         self.is_enabled = enabled;

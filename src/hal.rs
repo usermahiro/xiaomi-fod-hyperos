@@ -236,13 +236,7 @@ const _: () = {
     assert!(std::mem::size_of::<goodix_fingerprint_device_t>() == 0x130);
 };
 
-type FnSileadCustCmd = unsafe extern "C" fn(cmd: u32, arg: u32) -> libc::c_int;
 type FnGoodixCustCmd = unsafe extern "C" fn(dev: *mut fingerprint_device_t, cmd: u32, arg: u32) -> libc::c_int;
-type FnSilfpCustInit = unsafe extern "C" fn() -> libc::c_int;
-type FnSilfpSyncOptic = unsafe extern "C" fn(status: i32) -> libc::c_int;
-type FnSilfpSyncFinger = unsafe extern "C" fn() -> libc::c_int;
-type FnSilfpMsgSend = unsafe extern "C" fn(msg: i32) -> libc::c_int;
-type FnSilfpWorkerScreenState = unsafe extern "C" fn(state: libc::c_int) -> libc::c_int;
 
 pub struct FingerprintHal {
     device: *mut fingerprint_device_t,
@@ -256,15 +250,7 @@ pub struct FingerprintHal {
     enumerated_ids: Mutex<Vec<i32>>,
     enum_completed: Arc<AtomicBool>,
     remove_pending: Arc<AtomicBool>,
-    fn_silead_cmd: Option<FnSileadCustCmd>,
     fn_goodix_cmd: Option<FnGoodixCustCmd>,
-    #[allow(dead_code)]
-    fn_silfp_cust_init: Option<FnSilfpCustInit>,
-    fn_silfp_sync_optic: Option<FnSilfpSyncOptic>,
-    fn_silfp_sync_down: Option<FnSilfpSyncFinger>,
-    fn_silfp_sync_up: Option<FnSilfpSyncFinger>,
-    fn_silfp_msg_send: Option<FnSilfpMsgSend>,
-    fn_silfp_worker_screen_state: Option<FnSilfpWorkerScreenState>,
     saved_enroll_fid: AtomicI32,
     step_captured: AtomicBool,
     finger_held: AtomicBool,
@@ -304,7 +290,7 @@ impl FingerprintHal {
         for attempt in 1..=20 {
             match Self::open() {
                 Ok(h) => {
-                    log_info!("FingerprintHal initialized successfully on attempt {}", attempt);
+                    log_debug!("FingerprintHal initialized successfully on attempt {}", attempt);
                     return Ok(h);
                 }
                 Err(e) => {
@@ -322,9 +308,7 @@ impl FingerprintHal {
 
     fn open() -> anyhow::Result<Arc<Self>> {
         let goodix_impl_paths = [
-            "/data/local/tmp/libgf_hal_patched.so",
             "/odm/lib64/libgf_hal.so",
-            "/vendor/lib64/libgf_hal.so",
         ];
         let mut goodix_impl_handle: *mut libc::c_void = std::ptr::null_mut();
         for path in goodix_impl_paths {
@@ -353,7 +337,7 @@ impl FingerprintHal {
             handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW) };
             if !handle.is_null() {
                 loaded_path = path;
-                log_info!("Successfully loaded fingerprint HAL library from {}", path);
+                log_debug!("Successfully loaded fingerprint HAL library from {}", path);
                 break;
             }
         }
@@ -403,28 +387,17 @@ impl FingerprintHal {
             || loaded_path == "/odm/lib64/libgf_hal.so"
             || !goodix_impl_handle.is_null();
 
-        log_info!(
+        log_debug!(
             "Fingerprint HAL device opened successfully (tag=0x{:x}, ver=0x{:x})",
             fp_ref.common.tag,
             fp_ref.common.version
         );
 
-        let silead_sym = CString::new("silfp_finger_cust_cmd").unwrap();
-        let mut fn_silead_cmd: Option<FnSileadCustCmd> = unsafe {
-            let sym = libc::dlsym(handle, silead_sym.as_ptr());
-            if !sym.is_null() {
-                log_info!("Found Silead custom command symbol 'silfp_finger_cust_cmd'");
-                Some(std::mem::transmute(sym))
-            } else {
-                None
-            }
-        };
-
         let goodix_sym = CString::new("_Z19fingerprint_commandP18fingerprint_devicejj").unwrap();
         let mut fn_goodix_cmd: Option<FnGoodixCustCmd> = unsafe {
             let sym = libc::dlsym(handle, goodix_sym.as_ptr());
             if !sym.is_null() {
-                log_info!("Found Goodix custom command symbol 'fingerprint_command'");
+                log_debug!("Found Goodix custom command symbol 'fingerprint_command'");
                 Some(std::mem::transmute(sym))
             } else {
                 None
@@ -434,129 +407,9 @@ impl FingerprintHal {
         if fn_goodix_cmd.is_none() && is_goodix {
             let g = unsafe { &*(dev_ptr as *const goodix_fingerprint_device_t) };
             if let Some(cmd_fn) = g.send_custom_cmd {
-                log_info!("Using Goodix device-struct send_custom_cmd at offset 0x110");
+                log_debug!("Using Goodix device-struct send_custom_cmd at offset 0x110");
                 fn_goodix_cmd = Some(cmd_fn);
             }
-        }
-
-        let sl_impl_path = CString::new("/vendor/lib64/libsl_fp_impl.so").unwrap();
-        let sl_impl_handle = unsafe { libc::dlopen(sl_impl_path.as_ptr(), libc::RTLD_NOW) };
-        if !sl_impl_handle.is_null() {
-            log_info!("dlopen(/vendor/lib64/libsl_fp_impl.so) succeeded");
-        } else {
-            log_warn!("dlopen(/vendor/lib64/libsl_fp_impl.so) returned null, using handle only");
-        }
-
-        let resolve_sym = |sym_name: &str| -> *mut libc::c_void {
-            let c_sym = CString::new(sym_name).unwrap();
-            let mut ptr = unsafe { libc::dlsym(handle, c_sym.as_ptr()) };
-            if ptr.is_null() && !sl_impl_handle.is_null() {
-                ptr = unsafe { libc::dlsym(sl_impl_handle, c_sym.as_ptr()) };
-            }
-            if ptr.is_null() && !goodix_impl_handle.is_null() {
-                ptr = unsafe { libc::dlsym(goodix_impl_handle, c_sym.as_ptr()) };
-            }
-            ptr
-        };
-
-        if fn_silead_cmd.is_none() {
-            let sym = resolve_sym("silfp_finger_cust_cmd");
-            if !sym.is_null() {
-                log_info!("Found silfp_finger_cust_cmd in implementation lib");
-                fn_silead_cmd = Some(unsafe { std::mem::transmute(sym) });
-            }
-        }
-
-        let fn_silfp_cust_init: Option<FnSilfpCustInit> = {
-            let sym = resolve_sym("silfp_finger_cust_init");
-            if !sym.is_null() {
-                log_info!("Found silfp_finger_cust_init");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        let fn_silfp_sync_optic: Option<FnSilfpSyncOptic> = {
-            let sym = resolve_sym("silfp_impl_sync_finger_status_optic");
-            if !sym.is_null() {
-                log_info!("Found silfp_impl_sync_finger_status_optic");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        let fn_silfp_sync_down: Option<FnSilfpSyncFinger> = {
-            let sym = resolve_sym("silfp_dev_sync_finger_down");
-            if !sym.is_null() {
-                log_info!("Found silfp_dev_sync_finger_down");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        let fn_silfp_sync_up: Option<FnSilfpSyncFinger> = {
-            let sym = resolve_sym("silfp_dev_sync_finger_up");
-            if !sym.is_null() {
-                log_info!("Found silfp_dev_sync_finger_up");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        let fn_silfp_msg_send: Option<FnSilfpMsgSend> = {
-            let sym = resolve_sym("silfp_msg_send");
-            if !sym.is_null() {
-                log_info!("Found silfp_msg_send");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        type FnSilfpSetMode = unsafe extern "C" fn(mode: i32) -> libc::c_int;
-        let fn_silfp_set_mode: Option<FnSilfpSetMode> = {
-            let sym = resolve_sym("silfp_dev_set_finger_status_mode");
-            if !sym.is_null() {
-                log_info!("Found silfp_dev_set_finger_status_mode");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                None
-            }
-        };
-
-        if let Some(set_mode) = fn_silfp_set_mode {
-            let ret = unsafe { set_mode(1) };
-            log_info!("silfp_dev_set_finger_status_mode(1) returned {}", ret);
-        }
-
-        if let Some(cust_init) = fn_silfp_cust_init {
-            let ret = unsafe { cust_init() };
-            log_info!("silfp_finger_cust_init() returned {}", ret);
-        }
-
-        let fn_silfp_worker_screen_state: Option<FnSilfpWorkerScreenState> = {
-            let sym = resolve_sym("silfp_worker_screen_state_callback");
-            if !sym.is_null() {
-                log_info!("Found silfp_worker_screen_state_callback");
-                Some(unsafe { std::mem::transmute(sym) })
-            } else {
-                let sym_def = resolve_sym("silfp_worker_set_screen_state_default");
-                if !sym_def.is_null() {
-                    log_info!("Found silfp_worker_set_screen_state_default");
-                    Some(unsafe { std::mem::transmute(sym_def) })
-                } else {
-                    None
-                }
-            }
-        };
-
-        if let Some(cb) = fn_silfp_worker_screen_state {
-            let ret = unsafe { cb(1) };
-            log_info!("Initial silfp_worker_screen_state_callback(1) returned {}", ret);
         }
 
         let hal = Arc::new(Self {
@@ -571,14 +424,7 @@ impl FingerprintHal {
             enumerated_ids: Mutex::new(Vec::new()),
             enum_completed: Arc::new(AtomicBool::new(false)),
             remove_pending: Arc::new(AtomicBool::new(false)),
-            fn_silead_cmd,
             fn_goodix_cmd,
-            fn_silfp_cust_init,
-            fn_silfp_sync_optic,
-            fn_silfp_sync_down,
-            fn_silfp_sync_up,
-            fn_silfp_msg_send,
-            fn_silfp_worker_screen_state,
             saved_enroll_fid: AtomicI32::new(0),
             step_captured: AtomicBool::new(false),
             finger_held: AtomicBool::new(false),
@@ -594,7 +440,7 @@ impl FingerprintHal {
         };
         if let Some(set_notify) = set_notify {
             let n_ret = unsafe { set_notify(fp_dev, hal_notify_trampoline) };
-            log_info!("set_notify returned {}", n_ret);
+            log_debug!("set_notify returned {}", n_ret);
         }
 
         let _ = GLOBAL_HAL.set(hal.clone());
@@ -639,7 +485,7 @@ impl FingerprintHal {
             if let Some(set_active_group) = dev.set_active_group {
                 let c_path = CString::new(store_path).unwrap_or_default();
                 let ret = unsafe { set_active_group(self.device, user_id as u32, c_path.as_ptr()) };
-                log_info!("[Goodix] set_active_group({}, '{}') returned {}", user_id, store_path, ret);
+                log_debug!("[Goodix] set_active_group({}, '{}') returned {}", user_id, store_path, ret);
             }
             return;
         }
@@ -647,7 +493,7 @@ impl FingerprintHal {
         if let Some(set_active_group) = dev.set_active_group {
             let c_path = CString::new(store_path).unwrap_or_default();
             let ret = unsafe { set_active_group(self.device, user_id as u32, c_path.as_ptr()) };
-            log_info!("set_active_group({}, '{}') returned {}", user_id, store_path, ret);
+            log_debug!("set_active_group({}, '{}') returned {}", user_id, store_path, ret);
         }
     }
 
@@ -661,7 +507,7 @@ impl FingerprintHal {
         if UNSUPPORTED.load(Ordering::SeqCst) {
             return;
         }
-        log_info!("notify_framework_touch({}) invoked", is_down);
+        log_debug!("notify_framework_touch({}) invoked", is_down);
         let cb = {
             let cb_guard = self.current_callback.lock();
             match cb_guard.as_ref() {
@@ -732,7 +578,7 @@ impl FingerprintHal {
 
         match proxy.submit_transact(1001, &parcel, 0) {
             Ok(_) => {
-                log_info!(
+                log_debug!(
                     "notify_framework_touch({}): dispatched ColorOS binder transact 1001 (cmd {})",
                     is_down, cmd_id
                 );
@@ -751,13 +597,13 @@ impl FingerprintHal {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
             let pre_enroll_fn = dev.pre_enroll.ok_or_else(|| anyhow::anyhow!("pre_enroll is null"))?;
             let challenge = unsafe { pre_enroll_fn(self.device) };
-            log_info!("[Goodix] pre_enroll returned challenge: 0x{:x}", challenge);
+            log_debug!("[Goodix] pre_enroll returned challenge: 0x{:x}", challenge);
             return Ok(challenge);
         }
         let dev = unsafe { &mut *self.device };
         let pre_enroll_fn = dev.pre_enroll.ok_or_else(|| anyhow::anyhow!("pre_enroll is null"))?;
         let challenge = unsafe { pre_enroll_fn(self.device) };
-        log_info!("pre_enroll returned challenge: 0x{:x}", challenge);
+        log_debug!("pre_enroll returned challenge: 0x{:x}", challenge);
         Ok(challenge)
     }
 
@@ -769,14 +615,14 @@ impl FingerprintHal {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
             if let Some(post_enroll_fn) = dev.post_enroll {
                 let ret = unsafe { post_enroll_fn(self.device, challenge) };
-                log_info!("[Goodix] post_enroll(0x{:x}) returned {}", challenge, ret);
+                log_debug!("[Goodix] post_enroll(0x{:x}) returned {}", challenge, ret);
             }
             return;
         }
         let dev = unsafe { &mut *self.device };
         if let Some(post_enroll_fn) = dev.post_enroll {
             let ret = unsafe { post_enroll_fn(self.device) };
-            log_info!("post_enroll returned {}", ret);
+            log_debug!("post_enroll returned {}", ret);
         }
     }
 
@@ -786,11 +632,8 @@ impl FingerprintHal {
         self.saved_enroll_fid.store(0, Ordering::SeqCst);
         crate::hbm::set_hbm(false);
         self.is_finger_down.store(false, Ordering::SeqCst);
-        log_info!("FingerprintHal::enroll invoked");
+        log_debug!("FingerprintHal::enroll invoked");
 
-        if let Some(msg_send) = self.fn_silfp_msg_send {
-            unsafe { msg_send(3) };
-        }
 
         if self.is_goodix {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
@@ -798,7 +641,7 @@ impl FingerprintHal {
                 self.is_active.store(true, Ordering::SeqCst);
                 let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
                 let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
-                log_info!("[Goodix] dev.enroll invoked (gid={gid}), ret = {}", ret);
+                log_debug!("[Goodix] dev.enroll invoked (gid={gid}), ret = {}", ret);
                 return ret;
             }
             return -1;
@@ -809,7 +652,7 @@ impl FingerprintHal {
             self.is_active.store(true, Ordering::SeqCst);
             let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
             let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
-            log_info!("dev.enroll invoked (gid={gid}), ret = {}", ret);
+            log_debug!("dev.enroll invoked (gid={gid}), ret = {}", ret);
             ret
         } else {
             -1
@@ -836,7 +679,7 @@ impl FingerprintHal {
             return;
         }
         if self.auto_session.swap(false, Ordering::SeqCst) {
-            log_info!("Ending HAL-started auto session ({})", why);
+            log_debug!("Ending HAL-started auto session ({})", why);
             self.cancel();
         }
     }
@@ -849,7 +692,7 @@ impl FingerprintHal {
                 self.is_active.store(true, Ordering::SeqCst);
                 let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
                 let ret = unsafe { auth_fn(self.device, operation_id, gid) };
-                log_info!("[Goodix] authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
+                log_debug!("[Goodix] authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
                 return ret;
             }
             return -1;
@@ -859,7 +702,7 @@ impl FingerprintHal {
             self.is_active.store(true, Ordering::SeqCst);
             let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
             let ret = unsafe { auth_fn(self.device, operation_id, gid) };
-            log_info!("authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
+            log_debug!("authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
             ret
         } else {
             -1
@@ -868,18 +711,13 @@ impl FingerprintHal {
 
     pub fn set_screen_state(&self, mut state: i32) {
         if state == 0 && Self::is_display_dpms_on() {
-            log_info!("Screen state reported 0, but DPMS is ON -> resolving to Doze/AOD (state 2)");
+            log_debug!("Screen state reported 0, but DPMS is ON -> resolving to Doze/AOD (state 2)");
             state = 2;
         }
 
         let old = self.screen_state.swap(state, Ordering::SeqCst);
-        log_info!("FingerprintHal::set_screen_state transition: {} -> {}", old, state);
+        log_debug!("FingerprintHal::set_screen_state transition: {} -> {}", old, state);
 
-        if let Some(cb) = self.fn_silfp_worker_screen_state {
-            let vendor_state = if state == 0 { 0 } else { 1 };
-            let ret = unsafe { cb(vendor_state) };
-            log_info!("silfp_worker_screen_state_callback({}) returned {}", vendor_state, ret);
-        }
 
         if state == 0 {
             crate::hbm::set_hbm(false);
@@ -888,21 +726,21 @@ impl FingerprintHal {
 
         match state {
             0 => {
-                log_info!("[SleepState: OFF] Screen reached fully sleep (Off). Arming low-power gesture mode.");
+                log_debug!("[SleepState: OFF] Screen reached fully sleep (Off). Arming low-power gesture mode.");
                 crate::input::ensure_gesture_fod_enabled();
             }
             2 => {
-                log_info!("[SleepState: DOZE] Screen reached Dozing/Doze (AOD). Maintaining touch & optical readiness.");
+                log_debug!("[SleepState: DOZE] Screen reached Dozing/Doze (AOD). Maintaining touch & optical readiness.");
                 crate::input::ensure_gesture_fod_enabled();
                 self.send_custom_cmd(10, 1, 0x10001, 1);
             }
             1 => {
-                log_info!("[SleepState: AWAKE] Screen is ON / active.");
+                log_debug!("[SleepState: AWAKE] Screen is ON / active.");
                 self.end_auto_session("screen turned ON", AUTO_SESSION_GRACE_MS);
                 self.send_custom_cmd(10, 1, 0x10001, 1);
             }
             _ => {
-                log_info!("[SleepState: UNKNOWN] Received screen state {}", state);
+                log_debug!("[SleepState: UNKNOWN] Received screen state {}", state);
             }
         }
     }
@@ -929,12 +767,8 @@ impl FingerprintHal {
         }
     }
 
-    pub fn send_custom_cmd(&self, silead_cmd: u32, silead_arg: u32, goodix_cmd: u32, goodix_arg: u32) {
-        if let Some(cmd_fn) = self.fn_silead_cmd {
-            unsafe {
-                let _ = cmd_fn(silead_cmd, silead_arg);
-            }
-        } else if let Some(cmd_fn) = self.fn_goodix_cmd {
+    pub fn send_custom_cmd(&self, _silead_cmd: u32, _silead_arg: u32, goodix_cmd: u32, goodix_arg: u32) {
+        if let Some(cmd_fn) = self.fn_goodix_cmd {
             unsafe {
                 let _ = cmd_fn(self.device, goodix_cmd, goodix_arg);
             }
@@ -952,22 +786,17 @@ impl FingerprintHal {
         }
         self.send_custom_cmd(10, 0, 0x10001, 0);
         self.send_custom_cmd(11, 0, 0x10001, 0);
-        if let Some(sync_optic) = self.fn_silfp_sync_optic {
-            unsafe { sync_optic(0) };
-        } else if let Some(msg_send) = self.fn_silfp_msg_send {
-            unsafe { msg_send(3) };
-        }
         if self.is_goodix {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
             if let Some(cancel_fn) = dev.cancel {
                 let ret = unsafe { cancel_fn(self.device) };
-                log_info!("[Goodix] cancel invoked, ret = {}", ret);
+                log_debug!("[Goodix] cancel invoked, ret = {}", ret);
             }
         } else {
             let dev = unsafe { &mut *self.device };
             if let Some(cancel_fn) = dev.cancel {
                 let ret = unsafe { cancel_fn(self.device) };
-                log_info!("cancel invoked, ret = {}", ret);
+                log_debug!("cancel invoked, ret = {}", ret);
             }
         }
         self.is_active.store(false, Ordering::SeqCst);
@@ -992,7 +821,7 @@ impl FingerprintHal {
                 -1
             }
         };
-        log_info!("enumerate invoked, ret = {}", ret);
+        log_debug!("enumerate invoked, ret = {}", ret);
 
         for _ in 0..10 {
             if self.enum_completed.load(Ordering::SeqCst) {
@@ -1017,11 +846,11 @@ impl FingerprintHal {
             if let Some(remove_fn) = dev.remove {
                 let ids = [finger_id];
                 let ret = unsafe { remove_fn(self.device, ids.as_ptr(), 1) };
-                log_info!("[Goodix] remove(fid={}) invoked, ret = {}", finger_id, ret);
+                log_debug!("[Goodix] remove(fid={}) invoked, ret = {}", finger_id, ret);
                 if ret == 0 {
                     self.remove_pending.store(false, Ordering::SeqCst);
                     if let Some(cb) = self.current_callback.lock().as_ref() {
-                        log_info!("[Goodix] reporting requested removal fid {}", finger_id);
+                        log_debug!("[Goodix] reporting requested removal fid {}", finger_id);
                         let _ = cb.onEnrollmentsRemoved(&[finger_id as i32]);
                     }
                 }
@@ -1032,7 +861,7 @@ impl FingerprintHal {
         let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
         if let Some(remove_fn) = dev.remove {
             let ret = unsafe { remove_fn(self.device, gid, finger_id) };
-            log_info!("remove(gid={}, fid={}) invoked, ret = {}", gid, finger_id, ret);
+            log_debug!("remove(gid={}, fid={}) invoked, ret = {}", gid, finger_id, ret);
         }
     }
 
@@ -1047,7 +876,7 @@ impl FingerprintHal {
 
     pub fn on_pointer_down(&self, x: i32, y: i32, _minor: f32, _major: f32) {
         if (x != 0 || y != 0) && !crate::input::is_inside_fod_area(x, y) {
-            log_info!(
+            log_debug!(
                 "on_pointer_down at ({}, {}) rejected: outside calibrated FOD area (center: {}, {}, radius: {})",
                 x, y, crate::input::FOD_CENTER_X, crate::input::FOD_CENTER_Y, crate::input::FOD_TOUCH_RADIUS
             );
@@ -1057,7 +886,7 @@ impl FingerprintHal {
         let screen_state = self.get_screen_state();
 
         if self.is_active() && screen_state == 1 && self.auto_session_stale(AUTO_SESSION_GRACE_MS) {
-            log_info!("on_pointer_down ignored: stale HAL-started session while screen is ON");
+            log_debug!("on_pointer_down ignored: stale HAL-started session while screen is ON");
             self.end_auto_session("screen is ON", AUTO_SESSION_GRACE_MS);
             return;
         }
@@ -1067,7 +896,7 @@ impl FingerprintHal {
                 log_debug!("on_pointer_down while inactive and screen is ON -> ignored");
                 return;
             }
-            log_info!("on_pointer_down while inactive (screen_state={}) -> auto-starting authenticate for SOFOD", screen_state);
+            log_debug!("on_pointer_down while inactive (screen_state={}) -> auto-starting authenticate for SOFOD", screen_state);
             self.start_auto_authenticate();
         }
 
@@ -1078,7 +907,7 @@ impl FingerprintHal {
         }
         self.step_captured.store(false, Ordering::SeqCst);
         self.auth_rearm_count.store(0, Ordering::SeqCst);
-        log_info!(
+        log_debug!(
             "on_pointer_down at ({}, {}) (screen_state={}) -> activating HBM & optical capture",
             x, y, screen_state
         );
@@ -1092,16 +921,16 @@ impl FingerprintHal {
         self.notify_framework_touch(true);
 
         if screen_state != 1 {
-            crate::input::acquire_wakelock("oplus_udfps_fod_wake");
+            crate::input::acquire_wakelock("mahiro_udfps_fod_wake");
         }
 
         crate::hbm::set_hbm(true);
 
         if !self.is_finger_down.load(Ordering::SeqCst) {
-            log_info!("Finger lifted during optical sync delay, aborting capture");
+            log_debug!("Finger lifted during optical sync delay, aborting capture");
             crate::hbm::set_hbm(false);
             if self.get_screen_state() == 0 {
-                crate::input::release_wakelock("oplus_udfps_fod_wake");
+                crate::input::release_wakelock("mahiro_udfps_fod_wake");
             }
             return;
         }
@@ -1109,10 +938,10 @@ impl FingerprintHal {
         std::thread::sleep(std::time::Duration::from_millis(5));
 
         if !self.is_finger_down.load(Ordering::SeqCst) {
-            log_info!("Finger lifted during settling delay, aborting capture");
+            log_debug!("Finger lifted during settling delay, aborting capture");
             crate::hbm::set_hbm(false);
             if self.get_screen_state() == 0 {
-                crate::input::release_wakelock("oplus_udfps_fod_wake");
+                crate::input::release_wakelock("mahiro_udfps_fod_wake");
             }
             return;
         }
@@ -1120,13 +949,6 @@ impl FingerprintHal {
         self.send_custom_cmd(10, 1, 0x10001, 1);
         self.send_custom_cmd(11, 1, 0x10001, 1);
 
-        if let Some(sync_optic) = self.fn_silfp_sync_optic {
-            unsafe { sync_optic(1) };
-        } else if let Some(sync_down) = self.fn_silfp_sync_down {
-            unsafe { sync_down() };
-        } else if let Some(msg_send) = self.fn_silfp_msg_send {
-            unsafe { msg_send(2) }; // FINGER_DOWN = 2
-        }
     }
 
     pub fn on_pointer_up(&self) {
@@ -1134,7 +956,7 @@ impl FingerprintHal {
         self.finger_held.store(false, Ordering::SeqCst);
         self.rearm_gen.fetch_add(1, Ordering::SeqCst);
         self.step_captured.store(false, Ordering::SeqCst);
-        log_info!("on_pointer_up (was_down={}, is_active={}) -> deactivating HBM", was_down, self.is_active());
+        log_debug!("on_pointer_up (was_down={}, is_active={}) -> deactivating HBM", was_down, self.is_active());
 
         // MIUI finger-up
         if was_down {
@@ -1147,18 +969,11 @@ impl FingerprintHal {
 
         self.send_custom_cmd(11, 0, 0x10001, 0);
 
-        if let Some(sync_optic) = self.fn_silfp_sync_optic {
-            unsafe { sync_optic(0) };
-        } else if let Some(sync_up) = self.fn_silfp_sync_up {
-            unsafe { sync_up() };
-        } else if let Some(msg_send) = self.fn_silfp_msg_send {
-            unsafe { msg_send(3) }; // FINGER_UP = 3
-        }
 
         self.notify_framework_touch(false);
 
         // Release FOD wake lock
-        crate::input::release_wakelock("oplus_udfps_fod_wake");
+        crate::input::release_wakelock("mahiro_udfps_fod_wake");
     }
 
     pub fn is_finger_held(&self) -> bool {
@@ -1166,7 +981,7 @@ impl FingerprintHal {
     }
 
     pub fn on_ui_ready(&self) {
-        log_info!("on_ui_ready received from framework -> notifying vendor HAL icon ready");
+        log_debug!("on_ui_ready received from framework -> notifying vendor HAL icon ready");
         self.send_custom_cmd(10, 1, 0x10001, 1);
     }
 
@@ -1193,11 +1008,6 @@ impl FingerprintHal {
                 };
 
                 self.send_custom_cmd(11, 0, 0x10001, 0);
-                if let Some(sync_optic) = self.fn_silfp_sync_optic {
-                    unsafe { sync_optic(0) };
-                } else if let Some(msg_send) = self.fn_silfp_msg_send {
-                    unsafe { msg_send(3) };
-                }
 
                 crate::hbm::set_hbm(false);
                 self.is_finger_down.store(false, Ordering::SeqCst);
@@ -1207,14 +1017,14 @@ impl FingerprintHal {
                 self.auto_session.store(false, Ordering::SeqCst);
                     self.send_custom_cmd(10, 0, 0x10001, 0);
                     self.rearm_gen.fetch_add(1, Ordering::SeqCst);
-                    log_info!("Authentication SUCCEEDED for fid {}", fid);
+                    log_debug!("Authentication SUCCEEDED for fid {}", fid);
                     let _ = cb.onAuthenticationSucceeded(fid, &hat);
                     if self.get_screen_state() == 0 && !Self::is_display_dpms_on() {
-                        log_info!("SOFOD authentication succeeded while display was fully asleep. Waking display pipeline");
+                        log_debug!("SOFOD authentication succeeded while display was fully asleep. Waking display pipeline");
                         crate::input::wake_display_pipeline();
                     }
                 } else {
-                    log_info!("Authentication FAILED (unrecognized finger, keeping session active for next touch)");
+                    log_debug!("Authentication FAILED (unrecognized finger, keeping session active for next touch)");
                     let _ = cb.onAuthenticationFailed();
                 }
             }
@@ -1254,18 +1064,13 @@ impl FingerprintHal {
                     return;
                 }
 
-                log_info!("Enroll progress: raw_fid {}, raw_remaining {}", raw_fid, raw_remaining);
+                log_debug!("Enroll progress: raw_fid {}, raw_remaining {}", raw_fid, raw_remaining);
 
                 if raw_fid != 0 {
                     self.saved_enroll_fid.store(raw_fid, Ordering::SeqCst);
                 }
 
                 self.send_custom_cmd(11, 0, 0x10001, 0);
-                if let Some(sync_optic) = self.fn_silfp_sync_optic {
-                    unsafe { sync_optic(0) };
-                } else if let Some(msg_send) = self.fn_silfp_msg_send {
-                    unsafe { msg_send(3) };
-                }
 
                 crate::hbm::set_hbm(false);
                 self.is_finger_down.store(false, Ordering::SeqCst);
@@ -1283,12 +1088,12 @@ impl FingerprintHal {
                     raw_fid
                 };
 
-                log_info!("Reporting enrollment progress: fid {}, remaining {}", fid, raw_remaining);
+                log_debug!("Reporting enrollment progress: fid {}, remaining {}", fid, raw_remaining);
                 let _ = cb.onEnrollmentProgress(fid, raw_remaining);
                 self.rearm_gen.fetch_add(1, Ordering::SeqCst);
 
                 if raw_remaining == 0 {
-                    log_info!("Enrollment completed successfully (final fid {})", fid);
+                    log_debug!("Enrollment completed successfully (final fid {})", fid);
                     self.is_active.store(false, Ordering::SeqCst);
                 self.auto_session.store(false, Ordering::SeqCst);
                     self.send_custom_cmd(10, 0, 0x10001, 0);
@@ -1305,7 +1110,7 @@ impl FingerprintHal {
                     (rem_data.finger.gid as i32, rem_data.finger.fid as i32)
                 };
                 self.remove_pending.store(false, Ordering::SeqCst);
-                log_info!("Enrollment removed via vendor callback: gid {}, fid {}", gid, fid);
+                log_debug!("Enrollment removed via vendor callback: gid {}, fid {}", gid, fid);
                 if fid == 0 {
                     log_warn!("Ignoring vendor removal callback with fid 0; requested fid was already reported");
                     return;
@@ -1328,7 +1133,7 @@ impl FingerprintHal {
                     list.push(fid);
                 }
                 if remaining == 0 {
-                    log_info!("Enumeration finished: {:?}", *list);
+                    log_debug!("Enumeration finished: {:?}", *list);
                     self.enum_completed.store(true, Ordering::SeqCst);
                     let _ = cb.onEnrollmentsEnumerated(&list);
                 }

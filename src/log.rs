@@ -14,7 +14,7 @@ pub fn logging_enabled() -> bool {
 pub fn android_log(prio: libc::c_int, msg: &str) {
     #[cfg(target_os = "android")]
     {
-        let tag = std::ffi::CStr::from_bytes_with_nul(b"oplus_udfps_transsion\0").unwrap();
+        let tag = std::ffi::CStr::from_bytes_with_nul(b"mahiro_udfps_transsion\0").unwrap();
         let fmt = std::ffi::CStr::from_bytes_with_nul(b"%s\0").unwrap();
         if let Ok(c_msg) = std::ffi::CString::new(msg) {
             unsafe {
@@ -24,7 +24,7 @@ pub fn android_log(prio: libc::c_int, msg: &str) {
     }
     #[cfg(not(target_os = "android"))]
     {
-        eprintln!("[oplus_udfps_transsion] {}", msg);
+        eprintln!("[mahiro_udfps_transsion] {}", msg);
     }
 }
 
@@ -58,8 +58,8 @@ macro_rules! log_error {
 #[macro_export]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
-        if $crate::log::logging_enabled() {
-            $crate::log::android_log(3, &format!($($arg)*))
+        if false {
+            let _ = format_args!($($arg)*);
         }
     };
 }

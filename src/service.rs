@@ -33,7 +33,7 @@ impl rsbinder::Interface for CancellationSignalService {}
 
 impl ICancellationSignal for CancellationSignalService {
     fn r#cancel(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ICancellationSignal::cancel invoked");
+        log_debug!("ICancellationSignal::cancel invoked");
         if let Some(ref hal) = self.hal {
             hal.cancel();
         }
@@ -92,7 +92,7 @@ impl rsbinder::Interface for SessionService {}
 
 impl ISession for SessionService {
     fn r#generateChallenge(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::generateChallenge called");
+        log_debug!("ISession::generateChallenge called");
         let cb = self.cb.clone();
         let hal_opt = self.get_hal();
         std::thread::spawn(move || {
@@ -108,7 +108,7 @@ impl ISession for SessionService {
                     fallback as i64
                 }
             };
-            log_info!("Dispatching onChallengeGenerated(0x{:x}) asynchronously", challenge);
+            log_debug!("Dispatching onChallengeGenerated(0x{:x}) asynchronously", challenge);
             if let Err(e) = cb.onChallengeGenerated(challenge) {
                 log_error!("cb.onChallengeGenerated failed: {e}");
             }
@@ -117,7 +117,7 @@ impl ISession for SessionService {
     }
 
     fn r#revokeChallenge(&self, challenge: i64) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::revokeChallenge called (challenge=0x{:x})", challenge);
+        log_debug!("ISession::revokeChallenge called (challenge=0x{:x})", challenge);
         let cb = self.cb.clone();
         let hal_opt = self.get_hal();
         std::thread::spawn(move || {
@@ -125,7 +125,7 @@ impl ISession for SessionService {
             if let Some(hal) = hal_opt {
                 hal.post_enroll(challenge as u64);
             }
-            log_info!("Dispatching onChallengeRevoked(0x{:x}) asynchronously", challenge);
+            log_debug!("Dispatching onChallengeRevoked(0x{:x}) asynchronously", challenge);
             if let Err(e) = cb.onChallengeRevoked(challenge) {
                 log_error!("cb.onChallengeRevoked failed: {e}");
             }
@@ -134,7 +134,7 @@ impl ISession for SessionService {
     }
 
     fn r#enroll(&self, hat: &HardwareAuthToken) -> rsbinder::BinderResult<Strong<dyn ICancellationSignal>> {
-        log_info!("ISession::enroll called (challenge=0x{:x}, userId={})", hat.challenge, hat.userId);
+        log_debug!("ISession::enroll called (challenge=0x{:x}, userId={})", hat.challenge, hat.userId);
         let hal_opt = self.get_hal();
         if let Some(ref hal) = hal_opt {
             let raw_hat = hw_auth_token_t::from_aidl(hat);
@@ -148,7 +148,7 @@ impl ISession for SessionService {
     }
 
     fn r#authenticate(&self, operation_id: i64) -> rsbinder::BinderResult<Strong<dyn ICancellationSignal>> {
-        log_info!("ISession::authenticate called (op_id=0x{:x})", operation_id);
+        log_debug!("ISession::authenticate called (op_id=0x{:x})", operation_id);
         let hal_opt = self.get_hal();
         if let Some(ref hal) = hal_opt {
             let ret = hal.authenticate(operation_id as u64);
@@ -161,13 +161,13 @@ impl ISession for SessionService {
     }
 
     fn r#detectInteraction(&self) -> rsbinder::BinderResult<Strong<dyn ICancellationSignal>> {
-        log_info!("ISession::detectInteraction called");
+        log_debug!("ISession::detectInteraction called");
         let cancel = BnCancellationSignal::new_binder(CancellationSignalService::new(self.get_hal()));
         Ok(cancel)
     }
 
     fn r#enumerateEnrollments(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::enumerateEnrollments called -> scheduling asynchronous worker");
+        log_debug!("ISession::enumerateEnrollments called -> scheduling asynchronous worker");
         let hal_opt = self.get_hal();
         let cb = self.cb.clone();
         std::thread::spawn(move || {
@@ -182,7 +182,7 @@ impl ISession for SessionService {
     }
 
     fn r#removeEnrollments(&self, enrollment_ids: &[i32]) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::removeEnrollments called with ids {:?}", enrollment_ids);
+        log_debug!("ISession::removeEnrollments called with ids {:?}", enrollment_ids);
         let ids = enrollment_ids.to_vec();
         let cb = self.cb.clone();
         let hal_opt = self.get_hal();
@@ -193,7 +193,7 @@ impl ISession for SessionService {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 if hal.check_and_clear_remove_pending() {
-                    log_info!("Vendor HAL did not dispatch remove notification; sending fallback onEnrollmentsRemoved({:?})", ids);
+                    log_debug!("Vendor HAL did not dispatch remove notification; sending fallback onEnrollmentsRemoved({:?})", ids);
                     if let Err(e) = cb.onEnrollmentsRemoved(&ids) {
                         log_error!("cb.onEnrollmentsRemoved failed: {e}");
                     }
@@ -206,13 +206,13 @@ impl ISession for SessionService {
     }
 
     fn r#getAuthenticatorId(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::getAuthenticatorId called");
+        log_debug!("ISession::getAuthenticatorId called");
         let hal_opt = self.get_hal();
         let cb = self.cb.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
             let auth_id = hal_opt.map(|h| h.get_authenticator_id()).unwrap_or(0);
-            log_info!("Dispatching onAuthenticatorIdRetrieved(0x{:x}) asynchronously", auth_id);
+            log_debug!("Dispatching onAuthenticatorIdRetrieved(0x{:x}) asynchronously", auth_id);
             if let Err(e) = cb.onAuthenticatorIdRetrieved(auth_id as i64) {
                 log_error!("cb.onAuthenticatorIdRetrieved failed: {e}");
             }
@@ -221,13 +221,13 @@ impl ISession for SessionService {
     }
 
     fn r#invalidateAuthenticatorId(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::invalidateAuthenticatorId called");
+        log_debug!("ISession::invalidateAuthenticatorId called");
         let hal_opt = self.get_hal();
         let cb = self.cb.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
             let new_auth_id = hal_opt.map(|h| h.get_authenticator_id()).unwrap_or(0);
-            log_info!("Dispatching onAuthenticatorIdInvalidated(0x{:x}) asynchronously", new_auth_id);
+            log_debug!("Dispatching onAuthenticatorIdInvalidated(0x{:x}) asynchronously", new_auth_id);
             if let Err(e) = cb.onAuthenticatorIdInvalidated(new_auth_id as i64) {
                 log_error!("cb.onAuthenticatorIdInvalidated failed: {e}");
             }
@@ -236,11 +236,11 @@ impl ISession for SessionService {
     }
 
     fn r#resetLockout(&self, _hat: &HardwareAuthToken) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::resetLockout called");
+        log_debug!("ISession::resetLockout called");
         let cb = self.cb.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            log_info!("Dispatching onLockoutCleared asynchronously");
+            log_debug!("Dispatching onLockoutCleared asynchronously");
             if let Err(e) = cb.onLockoutCleared() {
                 log_error!("cb.onLockoutCleared failed: {e}");
             }
@@ -249,14 +249,14 @@ impl ISession for SessionService {
     }
 
     fn r#close(&self) -> rsbinder::BinderResult<()> {
-        log_info!("ISession::close called");
+        log_debug!("ISession::close called");
         if let Some(hal) = self.get_hal() {
             hal.cancel();
         }
         let cb = self.cb.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            log_info!("Dispatching onSessionClosed asynchronously");
+            log_debug!("Dispatching onSessionClosed asynchronously");
             if let Err(e) = cb.onSessionClosed() {
                 log_error!("cb.onSessionClosed failed: {e}");
             }
@@ -265,7 +265,7 @@ impl ISession for SessionService {
     }
 
     fn r#onPointerDown(&self, _pointer_id: i32, x: i32, y: i32, minor: f32, major: f32) -> rsbinder::BinderResult<()> {
-        log_info!("onPointerDown at ({}, {}) minor={} major={}", x, y, minor, major);
+        log_debug!("onPointerDown at ({}, {}) minor={} major={}", x, y, minor, major);
         if let Some(hal) = self.get_hal() {
             hal.on_pointer_down(x, y, minor, major);
         }
@@ -273,7 +273,7 @@ impl ISession for SessionService {
     }
 
     fn r#onPointerUp(&self, _pointer_id: i32) -> rsbinder::BinderResult<()> {
-        log_info!("onPointerUp");
+        log_debug!("onPointerUp");
         if let Some(hal) = self.get_hal() {
             hal.on_pointer_up();
         }
@@ -281,7 +281,7 @@ impl ISession for SessionService {
     }
 
     fn r#onUiReady(&self) -> rsbinder::BinderResult<()> {
-        log_info!("onUiReady");
+        log_debug!("onUiReady");
         if let Some(hal) = self.get_hal() {
             hal.on_ui_ready();
         }
@@ -312,7 +312,7 @@ impl ISession for SessionService {
     }
 
     fn r#onPointerDownWithContext(&self, context: &PointerContext) -> rsbinder::BinderResult<()> {
-        log_info!("onPointerDownWithContext at ({}, {}) (isAod={})", context.x, context.y, context.isAod);
+        log_debug!("onPointerDownWithContext at ({}, {}) (isAod={})", context.x, context.y, context.isAod);
         if let Some(hal) = self.get_hal() {
             hal.on_pointer_down(context.x as i32, context.y as i32, context.minor, context.major);
         }
@@ -320,7 +320,7 @@ impl ISession for SessionService {
     }
 
     fn r#onPointerUpWithContext(&self, _context: &PointerContext) -> rsbinder::BinderResult<()> {
-        log_info!("onPointerUpWithContext");
+        log_debug!("onPointerUpWithContext");
         if let Some(hal) = self.get_hal() {
             hal.on_pointer_up();
         }
@@ -333,7 +333,7 @@ impl ISession for SessionService {
     }
 
     fn r#onPointerCancelWithContext(&self, _context: &PointerContext) -> rsbinder::BinderResult<()> {
-        log_info!("onPointerCancelWithContext");
+        log_debug!("onPointerCancelWithContext");
         if let Some(hal) = self.get_hal() {
             hal.on_pointer_up();
         }
@@ -361,7 +361,7 @@ impl rsbinder::Interface for FingerprintService {}
 
 impl IFingerprint for FingerprintService {
     fn r#getSensorProps(&self) -> rsbinder::BinderResult<Vec<SensorProps>> {
-        log_info!("IFingerprint::getSensorProps called");
+        log_debug!("IFingerprint::getSensorProps called");
         let props = vec![SensorProps {
             r#commonProps: CommonProps {
                 r#sensorId: 0,
@@ -419,58 +419,4 @@ impl IFingerprint for FingerprintService {
         let session = SessionService::new(sensor_id, user_id, cb.clone(), hal_opt);
         Ok(BnSession::new_binder(session))
     }
-}
-
-pub fn handle_oplus_custom_transact(
-    reader: &mut rsbinder::Parcel,
-    reply: &mut rsbinder::Parcel,
-) -> rsbinder::Result<()> {
-    let cmd_id: i32 = reader.read().unwrap_or(0);
-    let in_len: i32 = reader.read().unwrap_or(0);
-    let mut in_buffer = Vec::new();
-    if in_len > 0 {
-        if let Ok(buf) = reader.read::<Vec<u8>>() {
-            in_buffer = buf;
-        }
-    }
-
-    log_info!(
-        "[handle_oplus_custom_transact] cmdId: {}, in_len: {}, in_buf_len: {}",
-        cmd_id,
-        in_len,
-        in_buffer.len()
-    );
-
-    let res: i32 = match cmd_id {
-        1010 => {
-            log_info!("Handling OPlus custom cmd 1010 (getEnrollmentTotalTimes) -> returning 20 steps");
-            20
-        }
-        1011 => {
-            let state = in_buffer.first().copied().unwrap_or(1) as i32;
-            log_info!("Handling OPlus custom cmd 1011 (notifyScreenStateToHal) -> screenState: {}", state);
-            if let Ok(hal) = FingerprintHal::get_instance() {
-                hal.set_screen_state(state);
-            }
-            0
-        }
-        1023 => {
-            // sFeatureFphalLockoutMode
-            log_info!("Handling OPlus custom cmd 1023 (sFeatureFphalLockoutMode) -> 0");
-            0
-        }
-        1001 => {
-            // startSetFingerKeymode
-            log_info!("Handling OPlus custom cmd 1001 (startSetFingerKeymode) -> 0");
-            0
-        }
-        other => {
-            log_info!("Handling OPlus unknown custom cmd {} -> 0", other);
-            0
-        }
-    };
-
-    reply.write(&rsbinder::Status::from(rsbinder::StatusCode::Ok))?;
-    reply.write::<i32>(&res)?;
-    Ok(())
 }

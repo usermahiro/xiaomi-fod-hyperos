@@ -1,5 +1,5 @@
 [package]
-name = "oplus-udfps-bridge-transsion"
+name = "mahiro-udfps-bridge-transsion"
 version = "1.0.0"
 edition = "2021"
 description = "Universal Fingerprint AIDL HAL Bridge for Transsion Devices on ColorOS"
@@ -10,7 +10,7 @@ name = "android-hardware-biometrics-fingerprint-service-transsion"
 path = "src/main.rs"
 
 [lib]
-name = "oplus_udfps_bridge_transsion"
+name = "mahiro_udfps_bridge_transsion"
 path = "src/lib.rs"
 
 [dependencies]
