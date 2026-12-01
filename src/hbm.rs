@@ -1,4 +1,5 @@
 use std::fs;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use parking_lot::Mutex;
@@ -9,17 +10,22 @@ const OPLUS_DISPLAY_DIR: &str = "/data/addon/oplus_display";
 const OPLUS_DISPLAY_HBM: &str = "/data/addon/oplus_display/hbm";
 const OPLUS_DISPLAY_FPPRESS: &str = "/data/addon/oplus_display/notify_fppress";
 
-const SF_SERVICE_NAME: &str = "SurfaceFlinger";
-const SF_TX_SET_ACTIVE_CONFIG: u32 = 1035;
-const SF_MODE_120HZ: i32 = 0;
-const SF_MODE_RELEASE: i32 = -1;
-const FPS_GATE_SETTLE_MS: u64 = 8; // 1 frame @ 120Hz
-
+const FPS_GATE_SETTLE_MS: u64 = 16;
 const HBM_SAFETY_TIMEOUT_MS: u64 = 3_000;
+
+#[derive(Clone)]
+struct SavedRefreshRate {
+    sys_smart_fps: String,
+    sys_min: String,
+    sys_peak: String,
+    sys_user: String,
+    sec_user: String,
+    sec_miui: String,
+}
+
 struct HbmController {
     is_enabled: bool,
-    sf_binder: Option<rsbinder::SIBinder>,
-    fps_locked: bool,
+    saved_fps: Option<SavedRefreshRate>,
 }
 
 static GLOBAL_HBM: Mutex<Option<HbmController>> = Mutex::new(None);
@@ -35,48 +41,83 @@ fn read_tran() -> Option<i32> {
     }
 }
 
+fn read_setting(ns: &str, key: &str) -> String {
+    Command::new("/system/bin/settings")
+        .args(["get", ns, key])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn fmt_setting_cmd(ns: &str, key: &str, val: &str) -> String {
+    if val.is_empty() || val == "null" {
+        format!("/system/bin/settings delete {} {}", ns, key)
+    } else {
+        format!("/system/bin/settings put {} {} {}", ns, key, val)
+    }
+}
+
 impl HbmController {
     fn new() -> Self {
         Self {
             is_enabled: false,
-            sf_binder: None,
-            fps_locked: false,
+            saved_fps: None,
         }
     }
 
-    fn set_sf_fps_mode(&mut self, mode: i32) -> bool {
-        if self.sf_binder.is_none() {
-            self.sf_binder = rsbinder::hub::check_service(SF_SERVICE_NAME);
+    /// Force 120Hz via Settings (MiRIM / DisplayModeDirector) before HBM turns on.
+    /// Avoids SurfaceFlinger transact(1035) which permanently locks refresh rate.
+    fn boost_120hz(&mut self) {
+        if self.saved_fps.is_none() {
+            self.saved_fps = Some(SavedRefreshRate {
+                sys_smart_fps: read_setting("system", "is_smart_fps"),
+                sys_min: read_setting("system", "min_refresh_rate"),
+                sys_peak: read_setting("system", "peak_refresh_rate"),
+                sys_user: read_setting("system", "user_refresh_rate"),
+                sec_user: read_setting("secure", "user_refresh_rate"),
+                sec_miui: read_setting("secure", "miui_refresh_rate"),
+            });
         }
-        let Some(ref binder) = self.sf_binder else {
-            log_warn!("120fps gate: SurfaceFlinger service unavailable");
-            return false;
+        let script = concat!(
+            "/system/bin/settings put system is_smart_fps 0; ",
+            "/system/bin/settings put system min_refresh_rate 120.0; ",
+            "/system/bin/settings put system peak_refresh_rate 120.0; ",
+            "/system/bin/settings put system user_refresh_rate 120; ",
+            "/system/bin/settings put secure user_refresh_rate 120; ",
+            "/system/bin/settings put secure miui_refresh_rate 120"
+        );
+        let _ = Command::new("/system/bin/sh").args(["-c", script]).status();
+        std::thread::sleep(Duration::from_millis(FPS_GATE_SETTLE_MS));
+    }
+
+    /// Restore the user's previous refresh rate settings after HBM turns off.
+    fn restore_fps(&mut self) {
+        let Some(s) = self.saved_fps.take() else {
+            return;
         };
-        let Some(proxy) = binder.as_proxy() else {
-            self.sf_binder = None;
-            return false;
-        };
-        let Ok(mut parcel) = proxy.prepare_transact(true) else {
-            self.sf_binder = None;
-            return false;
-        };
-        if parcel.write(&mode).is_err() {
-            return false;
-        }
-        match proxy.submit_transact(SF_TX_SET_ACTIVE_CONFIG, &parcel, 0) {
-            Ok(_) => true,
-            Err(e) => {
-                log_warn!("120fps gate: SurfaceFlinger transact({}) failed: {}", mode, e);
-                self.sf_binder = None;
-                false
-            }
-        }
+        let script = [
+            fmt_setting_cmd("system", "min_refresh_rate", &s.sys_min),
+            fmt_setting_cmd("system", "peak_refresh_rate", &s.sys_peak),
+            fmt_setting_cmd("system", "user_refresh_rate", &s.sys_user),
+            fmt_setting_cmd("secure", "user_refresh_rate", &s.sec_user),
+            fmt_setting_cmd("secure", "miui_refresh_rate", &s.sec_miui),
+            fmt_setting_cmd("system", "is_smart_fps", &s.sys_smart_fps),
+        ]
+        .join("; ");
+        let _ = Command::new("/system/bin/sh").args(["-c", &script]).status();
     }
 
     fn write_node(&self, enabled: bool) {
         let val = if enabled { b"1\n" } else { b"0\n" };
         if let Err(e) = fs::write(TRAN_LCM_HBM_STATE, val) {
             log_warn!("Failed to write to {}: {}", TRAN_LCM_HBM_STATE, e);
+            return;
+        }
+        if enabled {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = fs::write(TRAN_LCM_HBM_STATE, val);
         }
     }
 
@@ -99,30 +140,24 @@ impl HbmController {
                 std::thread::sleep(Duration::from_millis(HBM_SAFETY_TIMEOUT_MS));
                 force_off_if_generation(generation);
             });
-            if !self.fps_locked {
-                if self.set_sf_fps_mode(SF_MODE_120HZ) {
-                    self.fps_locked = true;
-                    std::thread::sleep(Duration::from_millis(FPS_GATE_SETTLE_MS));
-                }
-            }
+            self.boost_120hz();
         }
 
         self.write_node(enabled);
 
         self.write_addon(enabled);
 
-        if !enabled && self.fps_locked {
-            self.set_sf_fps_mode(SF_MODE_RELEASE);
-            self.fps_locked = false;
+        if !enabled {
+            self.restore_fps();
         }
 
         let changed = self.is_enabled != enabled;
         self.is_enabled = enabled;
         if changed {
             if enabled {
-                log_info!("Hardware LCM HBM display enabled (120fps gate active)");
+                log_info!("Hardware LCM HBM display enabled (120fps gate active via Settings)");
             } else {
-                log_info!("Hardware LCM HBM display disabled (120fps gate released)");
+                log_info!("Hardware LCM HBM display disabled (120fps gate restored)");
             }
         }
     }
@@ -150,10 +185,9 @@ pub fn is_enabled() -> bool {
 pub fn release_fps_gate() {
     let mut lock = GLOBAL_HBM.lock();
     if let Some(ctrl) = lock.as_mut() {
-        if ctrl.fps_locked {
-            ctrl.set_sf_fps_mode(SF_MODE_RELEASE);
-            ctrl.fps_locked = false;
-            log_info!("120fps gate released on FOD session end");
+        if ctrl.saved_fps.is_some() {
+            ctrl.restore_fps();
+            log_info!("120fps gate restored on FOD session end");
         }
     }
 }
