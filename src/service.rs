@@ -77,10 +77,10 @@ impl SessionService {
         let mut guard = self.hal.lock();
         if guard.is_none() {
             if let Ok(h) = FingerprintHal::get_instance() {
-                let store_path = format!("/data/vendor_de/{}/fpdata", self.user_id);
-                let _ = std::fs::create_dir_all(&store_path);
+                let store_path = "/data/vendor/goodix";
+                let _ = std::fs::create_dir_all(store_path);
                 h.set_callback(Some(self.cb.clone()));
-                h.set_active_user(self.user_id, &store_path);
+                h.set_active_user(self.user_id, store_path);
                 *guard = Some(h);
             }
         }
@@ -408,10 +408,10 @@ impl IFingerprint for FingerprintService {
         }
 
         if let Some(ref hal) = hal_opt {
-            let store_path = format!("/data/vendor_de/{}/fpdata", user_id);
-            let _ = std::fs::create_dir_all(&store_path);
+            let store_path = "/data/vendor/goodix";
+            let _ = std::fs::create_dir_all(store_path);
             hal.set_callback(Some(cb.clone()));
-            hal.set_active_user(user_id, &store_path);
+            hal.set_active_user(user_id, store_path);
         } else {
             log_warn!("FingerprintHal not ready yet; session created in deferred mode (prevents system_server crash)");
         }
