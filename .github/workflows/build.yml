@@ -1,4 +1,4 @@
-name: Build FOD bridge + shim
+name: Build FOD HAL
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: "Tandai release sebagai pre-release"
+        description: "Mark release as pre-release"
         type: boolean
         default: false
       delay_us:
@@ -31,12 +31,12 @@ env:
   FOD_DELAY_US: ${{ inputs.delay_us || '30000' }}
 
 jobs:
-  wrapper:
-    name: Build fingerprint HAL wrapper
+  build:
+    name: Build fingerprint HAL
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - name: Set version
         id: ver
@@ -44,16 +44,14 @@ jobs:
           V="${VERSION_MAJOR_MINOR}.${{ github.run_number }}"
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "VERSION=$V" >> "$GITHUB_ENV"
-          sed -i "0,/^version = \".*\"/s//version = \"$V\"/" gf-fingerprint-wrapper/Cargo.toml
-          grep -m1 '^version' gf-fingerprint-wrapper/Cargo.toml
+          sed -i "0,/^version = \".*\"/s//version = \"$V\"/" Cargo.toml
+          grep -m1 '^version' Cargo.toml
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: gf-fingerprint-wrapper
 
       - name: Install Android NDK
         run: |
@@ -66,91 +64,38 @@ jobs:
           echo "ANDROID_NDK_LATEST_HOME=$NDK" >> "$GITHUB_ENV"
 
       - name: Build
-        working-directory: gf-fingerprint-wrapper
         run: bash build.sh release
 
       - name: Prepare package
-        working-directory: gf-fingerprint-wrapper
         run: |
           mkdir -p dist
           cp out/transsion-vendor-fod-package.zip    "dist/transsion-vendor-fod-package-v${VERSION}.zip"
           cp out/transsion-vendor-fod-package.tar.gz "dist/transsion-vendor-fod-package-v${VERSION}.tar.gz"
           TOP=$(unzip -Z1 "dist/transsion-vendor-fod-package-v${VERSION}.zip" | cut -d/ -f1 | sort -u | tr '\n' ' ')
           echo "Top-level: $TOP"
-          [ "$TOP" = "vendor " ] || [ "$TOP" = "odm vendor " ] \
-            || { echo "::error::Bad package layout: $TOP"; exit 1; }
-          for f in vendor/bin/hw/android.hardware.biometrics.fingerprint-service.transsion \
-                   vendor/etc/init/android.hardware.biometrics.fingerprint-service.transsion.rc \
-                   vendor/etc/vintf/manifest/manifest_fingerprint_transsion.xml; do
+          [ "$TOP" = "odm vendor " ] || { echo "::error::Bad package layout: $TOP"; exit 1; }
+          for f in vendor/bin/hw/android.hardware.biometrics.fingerprint-service \
+                   odm/etc/init/fingerprint-default.rc \
+                   odm/etc/vintf/manifest/manifest_fingerprint_transsion.xml \
+                   odm/lib64/libgf_hal.so \
+                   odm/lib64/hw/gf_fingerprint.default.so; do
             unzip -Z1 "dist/transsion-vendor-fod-package-v${VERSION}.zip" | grep -qx "$f" \
               || { echo "::error::Required file missing: $f"; exit 1; }
           done
           (cd dist && sha256sum * > "SHA256SUMS-v${VERSION}.txt")
           ls -lh dist
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
-          name: fod-wrapper-v${{ steps.ver.outputs.version }}
-          path: gf-fingerprint-wrapper/dist/*
+          name: fod-hal-v${{ steps.ver.outputs.version }}
+          path: dist/*
           if-no-files-found: error
 
-  shim:
-    name: Build MIUI vendor shim
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
         with:
-          targets: aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: xiaomi-fod-hal
-
-      - name: Install Android NDK
-        run: |
-          SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "ndk;${NDK_VERSION}" > /dev/null
-          NDK="${ANDROID_HOME}/ndk/${NDK_VERSION}"
-          test -d "$NDK/toolchains/llvm/prebuilt"
-          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_LATEST_HOME=$NDK" >> "$GITHUB_ENV"
-
-      - name: Build
-        working-directory: xiaomi-fod-hal
-        run: bash build.sh release
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: xiaomi_fod_hal
-          path: xiaomi-fod-hal/target/aarch64-linux-android/release/xiaomi_fod_hal
-          if-no-files-found: error
-
-  release:
-    name: Publish release
-    needs: [wrapper, shim]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Build checksums
-        run: |
-          V="${VERSION_MAJOR_MINOR}.${{ github.run_number }}"
-          (cd dist && sha256sum * > "SHA256SUMS-all-v${V}.txt")
-          ls -lh dist
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: v${{ env.VERSION_MAJOR_MINOR }}.${{ github.run_number }}
-          name: "FOD bridge + MIUI shim v${{ env.VERSION_MAJOR_MINOR }}.${{ github.run_number }}"
-          target_commitish: ${{ github.sha }}
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
-          generate_release_notes: true
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: FOD HAL v${{ steps.ver.outputs.version }}
+          prerelease: ${{ inputs.prerelease || false }}
           files: dist/*

@@ -1083,7 +1083,8 @@ impl FingerprintHal {
             x, y, screen_state
         );
 
-        if let Some(cb) = self.current_callback.lock().as_ref() {
+        let cb_down = self.current_callback.lock().clone();
+        if let Some(cb) = cb_down.as_ref() {
             let _ = cb.onAcquired(AcquiredInfo::START, 0);
             let _ = cb.onAcquired(AcquiredInfo::VENDOR, 22);
         }

@@ -497,7 +497,7 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
     let px = if px > 0 { px } else { FOD_CENTER_X };
     let py = if py > 0 { py } else { FOD_CENTER_Y };
 
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("sofod_refire".to_string())
         .spawn(move || {
             let mut dev = match OpenOptions::new().write(true).open(&dev_path) {
@@ -571,8 +571,9 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
             let _ = write_input_events(&mut dev, &key_up);
 
             SOFOD_REFIRE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-        })
-        .expect("failed to spawn sofod_refire thread");
+        }) {
+        log_warn!("SOFOD refire: failed to spawn thread: {}", e);
+    }
 }
 
 pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
