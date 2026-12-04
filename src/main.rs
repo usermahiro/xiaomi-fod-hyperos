@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
 
     mahiro_udfps_bridge_transsion::props::enforce();
     mahiro_udfps_bridge_transsion::props::spawn_guard();
+    mahiro_udfps_bridge_transsion::refresh_rate::init();
 
     mahiro_udfps_bridge_transsion::input::ensure_gesture_fod_enabled();
 

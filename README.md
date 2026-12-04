@@ -171,3 +171,95 @@ which KeyguardUpdateMonitor forwards to `onFpsPointerDown()` /
 `onFpsPointerUp()` -> `MiuiGxzwViewIcon.onTouchDown()` / `onTouchUp()`.
 Sending only `AcquiredInfo::START` never triggered the animation.
 No framework/SystemUI smali patching is required.
+
+## FOD refresh rate: 120 Hz (in the HAL)
+
+`src/refresh_rate.rs` handles the MIUI refresh policy inside the fingerprint
+HAL. Authentication and enrollment request 120 Hz; successful authentication,
+completed enrollment, errors, cancellation, and session close restore the
+previous settings. Failed fingerprint matches and intermediate enrollment
+samples keep the override for the next attempt. The scope is the active HAL
+operation, including its waiting time, rather than individual finger presses.
+
+MIRIM selects the panel maximum (144 Hz on X6886) for interaction boosts when
+`is_smart_fps=1`. To override that behavior, the HAL temporarily disables Smart
+FPS and sets the system/secure user rate, MIUI rate, minimum rate, and peak rate
+to 120. A worker runs the settings operations outside Binder callbacks and vendor
+capture callbacks. Repeated requests do not replace the original snapshot.
+
+The override is enabled only when MiuiSystemUI is present. It runs as the HAL's
+`system` user and requires permission to access Android Settings; no `su` or
+logcat monitor is launched. A persistent embedded Java helper reads and writes
+settings through `app_process`, using the settings provider as an external
+client with the `android` package attribution. The worker starts the helper
+ahead of authentication and uses a pipe protocol for subsequent Binder calls;
+it does not start ART or a settings command for every value. This also avoids
+the null caller package error from `settings put` on this ROM. Helper responses
+have a five-second readiness timeout; errors discard the helper so the next
+operation can restart it.
+SELinux must permit these child processes and settings provider access.
+Permission failures roll back applied values and leave fingerprint operation
+running. This was developed on the permissive
+HyperOS port; an enforcing ROM may need a corresponding SELinux policy.
+
+Saved values, including the Android user ID, are journaled before writes in
+`/data/vendor/goodix/fod-refresh-rate.state`. On HAL restart the worker attempts
+to restore an interrupted override. It restores only values that still match
+its override, preserving settings changed independently in the meantime.
+
+Build normally with `build.sh`; the feature and helper dex are embedded in the
+resulting HAL binary. The worker extracts the helper read-only under
+`/data/vendor/goodix/`. Its source is `scripts/java/FodRefreshSettings.java`.
+To regenerate `prebuilt/fod-refresh-settings.dex`, use JDK 17+ and Google's
+[R8 8.3.37](https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.3.37/r8-8.3.37.jar):
+
+```sh
+R8_JAR=/path/to/r8-8.3.37.jar bash scripts/build-refresh-helper.sh
+```
+To disable it, set `persist.vendor.fingerprint.fod_120hz=0` before starting the
+HAL. To inspect policy messages, enable HAL logging before startup:
+
+```sh
+su -c 'setprop persist.sys.xiaomifingerlog.mahiro true'
+su -c 'logcat -s mahiro_udfps_transsion'
+su -c 'cmd display get-active-mode 0'
+```
+
+The helper and settings sequence were verified as UID `system` to select
+120 Hz and restore all six original settings (90 Hz) on this device. Five unit
+tests cover rollback, recovery, repeated requests, and switching users.
+A live HAL authentication session applied the override in 33 ms, and
+`cmd display get-active-mode 0` reported 120 Hz. A real fingerprint unlock
+succeeded, with settings restoration logged in 57 ms. Applying settings is
+asynchronous, so 120 Hz is not guaranteed before the first capture frame. If
+the HAL is killed, restoration happens when it next starts.
+
+## Goodix enrollment list and authenticator ID
+
+The X6886 `gf_fingerprint.default.so` module emits enumeration and removal
+callbacks as a zero-padded array of five IDs at message offset 8. This differs
+from the underlying core's individual ID/remaining-count messages. The bridge
+reads the whole module-level array and reports the complete list once. The old
+parser read the second enrollment ID as a remaining count, then reported only
+the first ID after a 100 ms timeout. Framework cleanup could consequently remove
+valid enrollment records.
+
+Enumeration failure or timeout now reports an error without presenting a
+partial/empty list as a successful result. A genuine completed empty batch still
+reports an empty list. Removal reports only the vendor-confirmed batch, without
+fabricating success after a timeout. The Goodix authenticator getter and
+invalidation calls use device offsets 0xa0 and 0xa8; using the standard getter
+offset 0x98 accidentally invokes Goodix enrollment.
+
+Regression tests cover two/five IDs, zero padding, incomplete/failed enumeration,
+standard streaming callbacks, and both authenticator function-table layouts.
+Run on this Termux environment with:
+
+```sh
+RUSTFLAGS='-C link-arg=-llog' cargo test --lib --offline
+```
+
+Live X6886 validation: adding a second enrollment preserved the original ID.
+After restarting the HAL and unlocking, enumeration reported both IDs and
+framework cleanup completed with the enrollment count still at two. Refresh
+settings returned to the original 90 Hz after enrollment and authentication.

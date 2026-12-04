@@ -6,6 +6,7 @@ use crate::android::hardware::biometrics::common::ICancellationSignal::{
     BnCancellationSignal, ICancellationSignal,
 };
 use crate::android::hardware::biometrics::common::OperationContext::OperationContext;
+use crate::android::hardware::biometrics::fingerprint::Error::Error;
 use crate::android::hardware::biometrics::fingerprint::FingerprintSensorType::FingerprintSensorType;
 use crate::android::hardware::biometrics::fingerprint::IFingerprint::{BnFingerprint, IFingerprint};
 use crate::android::hardware::biometrics::fingerprint::ISession::{BnSession, ISession};
@@ -175,7 +176,7 @@ impl ISession for SessionService {
             if let Some(hal) = hal_opt {
                 hal.enumerate();
             } else {
-                let _ = cb.onEnrollmentsEnumerated(&[]);
+                let _ = cb.onError(Error::HW_UNAVAILABLE, 0);
             }
         });
         Ok(())
@@ -188,18 +189,14 @@ impl ISession for SessionService {
         let hal_opt = self.get_hal();
         std::thread::spawn(move || {
             if let Some(hal) = hal_opt {
-                for &id in &ids {
-                    hal.remove(id as u32);
-                }
+                hal.remove_enrollments(&ids);
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 if hal.check_and_clear_remove_pending() {
-                    log_debug!("Vendor HAL did not dispatch remove notification; sending fallback onEnrollmentsRemoved({:?})", ids);
-                    if let Err(e) = cb.onEnrollmentsRemoved(&ids) {
-                        log_error!("cb.onEnrollmentsRemoved failed: {e}");
-                    }
+                    log_warn!("Vendor HAL did not confirm removal; keeping framework records");
+                    let _ = cb.onError(Error::UNABLE_TO_REMOVE, 0);
                 }
             } else {
-                let _ = cb.onEnrollmentsRemoved(&ids);
+                let _ = cb.onError(Error::HW_UNAVAILABLE, 0);
             }
         });
         Ok(())
@@ -226,7 +223,7 @@ impl ISession for SessionService {
         let cb = self.cb.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            let new_auth_id = hal_opt.map(|h| h.get_authenticator_id()).unwrap_or(0);
+            let new_auth_id = hal_opt.map(|h| h.invalidate_authenticator_id()).unwrap_or(0);
             log_debug!("Dispatching onAuthenticatorIdInvalidated(0x{:x}) asynchronously", new_auth_id);
             if let Err(e) = cb.onAuthenticatorIdInvalidated(new_auth_id as i64) {
                 log_error!("cb.onAuthenticatorIdInvalidated failed: {e}");

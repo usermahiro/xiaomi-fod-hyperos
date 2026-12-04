@@ -3,7 +3,7 @@
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rsbinder::Strong;
 
 use crate::android::hardware::biometrics::fingerprint::AcquiredInfo::AcquiredInfo;
@@ -238,6 +238,67 @@ const _: () = {
 
 type FnGoodixCustCmd = unsafe extern "C" fn(dev: *mut fingerprint_device_t, cmd: u32, arg: u32) -> libc::c_int;
 
+// gf_fingerprint.default.so enumerate (0x197c4) and remove (0x198b8)
+// emit one zero-filled array of five IDs at message offset 8. There is no
+// gid or remaining-count field in these module-level callbacks.
+fn goodix_template_ids(data: &[u8]) -> Vec<i32> {
+    let mut ids = Vec::new();
+    for bytes in data.chunks_exact(4).take(5) {
+        let id = i32::from_ne_bytes(bytes.try_into().unwrap());
+        if id != 0 && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+#[derive(Default)]
+struct EnrollmentEnumeration {
+    pending: bool,
+    complete: bool,
+    ids: Vec<i32>,
+}
+
+impl EnrollmentEnumeration {
+    fn start(&mut self) {
+        self.pending = true;
+        self.complete = false;
+        self.ids.clear();
+    }
+
+    fn accept(&mut self, ids: &[i32], complete: bool) {
+        if !self.pending || self.complete {
+            return;
+        }
+        for &id in ids {
+            if id != 0 && !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        }
+        self.complete = complete;
+    }
+
+    fn finish(&mut self, vendor_ret: i32) -> Option<Vec<i32>> {
+        self.pending = false;
+        // An empty/partial list on failure makes framework cleanup delete records.
+        if vendor_ret == 0 && self.complete {
+            Some(self.ids.clone())
+        } else {
+            None
+        }
+    }
+}
+
+unsafe fn read_authenticator_id(device: *mut fingerprint_device_t, goodix: bool, invalidate: bool) -> u64 {
+    let function = if goodix {
+        let dev = &*(device as *const goodix_fingerprint_device_t);
+        if invalidate { dev.invalidate_authenticator_id } else { dev.get_authenticator_id }
+    } else {
+        (*device).get_authenticator_id
+    };
+    function.map_or(0, |function| function(device))
+}
+
 pub struct FingerprintHal {
     device: *mut fingerprint_device_t,
     is_goodix: bool,
@@ -247,8 +308,8 @@ pub struct FingerprintHal {
     auto_session_at: Mutex<Option<std::time::Instant>>,
     is_finger_down: AtomicBool,
     current_user_id: std::sync::atomic::AtomicI32,
-    enumerated_ids: Mutex<Vec<i32>>,
-    enum_completed: Arc<AtomicBool>,
+    enumeration: Mutex<EnrollmentEnumeration>,
+    enumeration_changed: Condvar,
     remove_pending: Arc<AtomicBool>,
     fn_goodix_cmd: Option<FnGoodixCustCmd>,
     saved_enroll_fid: AtomicI32,
@@ -421,8 +482,8 @@ impl FingerprintHal {
             auto_session_at: Mutex::new(None),
             is_finger_down: AtomicBool::new(false),
             current_user_id: std::sync::atomic::AtomicI32::new(0),
-            enumerated_ids: Mutex::new(Vec::new()),
-            enum_completed: Arc::new(AtomicBool::new(false)),
+            enumeration: Mutex::new(EnrollmentEnumeration::default()),
+            enumeration_changed: Condvar::new(),
             remove_pending: Arc::new(AtomicBool::new(false)),
             fn_goodix_cmd,
             saved_enroll_fid: AtomicI32::new(0),
@@ -608,6 +669,7 @@ impl FingerprintHal {
     }
 
     pub fn post_enroll(&self, challenge: u64) {
+        crate::refresh_rate::end();
         crate::hbm::set_hbm(false);
         self.is_finger_down.store(false, Ordering::SeqCst);
         self.finger_held.store(false, Ordering::SeqCst);
@@ -639,9 +701,13 @@ impl FingerprintHal {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
             if let Some(enroll_fn) = dev.enroll {
                 self.is_active.store(true, Ordering::SeqCst);
+                crate::refresh_rate::begin(self.current_user_id.load(Ordering::SeqCst));
                 let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
                 let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
                 log_debug!("[Goodix] dev.enroll invoked (gid={gid}), ret = {}", ret);
+                if ret != 0 {
+                    crate::refresh_rate::end();
+                }
                 return ret;
             }
             return -1;
@@ -650,9 +716,13 @@ impl FingerprintHal {
         let dev = unsafe { &mut *self.device };
         if let Some(enroll_fn) = dev.enroll {
             self.is_active.store(true, Ordering::SeqCst);
+            crate::refresh_rate::begin(self.current_user_id.load(Ordering::SeqCst));
             let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
             let ret = unsafe { enroll_fn(self.device, hat as *const hw_auth_token_t, gid, timeout_sec) };
             log_debug!("dev.enroll invoked (gid={gid}), ret = {}", ret);
+            if ret != 0 {
+                crate::refresh_rate::end();
+            }
             ret
         } else {
             -1
@@ -690,9 +760,13 @@ impl FingerprintHal {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
             if let Some(auth_fn) = dev.authenticate {
                 self.is_active.store(true, Ordering::SeqCst);
+                crate::refresh_rate::begin(self.current_user_id.load(Ordering::SeqCst));
                 let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
                 let ret = unsafe { auth_fn(self.device, operation_id, gid) };
                 log_debug!("[Goodix] authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
+                if ret != 0 {
+                    crate::refresh_rate::end();
+                }
                 return ret;
             }
             return -1;
@@ -700,9 +774,13 @@ impl FingerprintHal {
         let dev = unsafe { &mut *self.device };
         if let Some(auth_fn) = dev.authenticate {
             self.is_active.store(true, Ordering::SeqCst);
+            crate::refresh_rate::begin(self.current_user_id.load(Ordering::SeqCst));
             let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
             let ret = unsafe { auth_fn(self.device, operation_id, gid) };
             log_debug!("authenticate invoked (op_id=0x{:x}, gid={gid}), ret = {}", operation_id, ret);
+            if ret != 0 {
+                crate::refresh_rate::end();
+            }
             ret
         } else {
             -1
@@ -776,6 +854,7 @@ impl FingerprintHal {
     }
 
     pub fn cancel(&self) {
+        crate::refresh_rate::end();
         let _was_down = self.is_finger_down.swap(false, Ordering::SeqCst);
         self.finger_held.store(false, Ordering::SeqCst);
         self.rearm_gen.fetch_add(1, Ordering::SeqCst);
@@ -804,74 +883,84 @@ impl FingerprintHal {
     }
 
     pub fn enumerate(&self) {
-        self.enumerated_ids.lock().clear();
-        self.enum_completed.store(false, Ordering::SeqCst);
+        self.enumeration.lock().start();
         let ret = if self.is_goodix {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
-            if let Some(enum_fn) = dev.enumerate {
-                unsafe { enum_fn(self.device) }
-            } else {
-                -1
-            }
+            dev.enumerate.map_or(-1, |function| unsafe { function(self.device) })
         } else {
             let dev = unsafe { &mut *self.device };
-            if let Some(enum_fn) = dev.enumerate {
-                unsafe { enum_fn(self.device) }
-            } else {
-                -1
-            }
+            dev.enumerate.map_or(-1, |function| unsafe { function(self.device) })
         };
-        log_debug!("enumerate invoked, ret = {}", ret);
-
-        for _ in 0..10 {
-            if self.enum_completed.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut state = self.enumeration.lock();
+        if ret == 0 {
+            self.enumeration_changed.wait_while_for(
+                &mut state,
+                |state| !state.complete,
+                std::time::Duration::from_secs(2),
+            );
         }
-
-        if !self.enum_completed.swap(true, Ordering::SeqCst) {
-            let list = self.enumerated_ids.lock().clone();
-            log_warn!("Vendor HAL enumeration did not report completion; sending onEnrollmentsEnumerated({:?}) fallback", list);
-            if let Some(cb) = self.current_callback.lock().as_ref() {
-                let _ = cb.onEnrollmentsEnumerated(&list);
+        let result = state.finish(ret);
+        drop(state);
+        let cb = self.current_callback.lock().clone();
+        if let Some(cb) = cb {
+            match result {
+                Some(ids) => {
+                    log_info!("Enumeration complete: {:?}", ids);
+                    let _ = cb.onEnrollmentsEnumerated(&ids);
+                }
+                None => {
+                    log_warn!("Enumeration failed or incomplete (ret={ret}); preserving framework enrollments");
+                    let error = if ret == 0 { Error::TIMEOUT } else { Error::HW_UNAVAILABLE };
+                    let _ = cb.onError(error, 0);
+                }
             }
         }
     }
 
-    pub fn remove(&self, finger_id: u32) {
+    pub fn remove_enrollments(&self, ids: &[i32]) {
+        if ids.is_empty() {
+            if let Some(cb) = self.current_callback.lock().clone() {
+                let _ = cb.onEnrollmentsRemoved(&[]);
+            }
+            return;
+        }
+        // ID zero is not an enrollment and can mean "remove all" to legacy HALs.
+        if ids.contains(&0) || (self.is_goodix && ids.len() > 5) {
+            if let Some(cb) = self.current_callback.lock().clone() {
+                let _ = cb.onError(Error::UNABLE_TO_REMOVE, 0);
+            }
+            return;
+        }
         self.remove_pending.store(true, Ordering::SeqCst);
         if self.is_goodix {
             let dev = unsafe { &mut *(self.device as *mut goodix_fingerprint_device_t) };
-            if let Some(remove_fn) = dev.remove {
-                let ids = [finger_id];
-                let ret = unsafe { remove_fn(self.device, ids.as_ptr(), 1) };
-                log_debug!("[Goodix] remove(fid={}) invoked, ret = {}", finger_id, ret);
-                if ret == 0 {
-                    self.remove_pending.store(false, Ordering::SeqCst);
-                    if let Some(cb) = self.current_callback.lock().as_ref() {
-                        log_debug!("[Goodix] reporting requested removal fid {}", finger_id);
-                        let _ = cb.onEnrollmentsRemoved(&[finger_id as i32]);
-                    }
+            let ret = dev.remove.map_or(-1, |function| unsafe {
+                function(self.device, ids.as_ptr().cast(), ids.len() as u32)
+            });
+            // Goodix reports the successfully removed ID batch synchronously.
+            // A zero return alone does not mean every requested removal succeeded.
+            if ret != 0 && self.remove_pending.swap(false, Ordering::SeqCst) {
+                if let Some(cb) = self.current_callback.lock().clone() {
+                    let _ = cb.onError(Error::UNABLE_TO_REMOVE, 0);
                 }
             }
             return;
         }
         let dev = unsafe { &mut *self.device };
         let gid = self.current_user_id.load(Ordering::SeqCst) as u32;
-        if let Some(remove_fn) = dev.remove {
-            let ret = unsafe { remove_fn(self.device, gid, finger_id) };
-            log_debug!("remove(gid={}, fid={}) invoked, ret = {}", gid, finger_id, ret);
+        for &id in ids {
+            if let Some(function) = dev.remove {
+                unsafe { function(self.device, gid, id as u32); }
+            }
         }
     }
 
     pub fn get_authenticator_id(&self) -> u64 {
-        let dev = unsafe { &mut *self.device };
-        if let Some(get_auth_fn) = dev.get_authenticator_id {
-            unsafe { get_auth_fn(self.device) }
-        } else {
-            0
-        }
+        unsafe { read_authenticator_id(self.device, self.is_goodix, false) }
+    }
+
+    pub fn invalidate_authenticator_id(&self) -> u64 {
+        unsafe { read_authenticator_id(self.device, self.is_goodix, true) }
     }
 
     pub fn on_pointer_down(&self, x: i32, y: i32, _minor: f32, _major: f32) {
@@ -1013,6 +1102,7 @@ impl FingerprintHal {
                 self.is_finger_down.store(false, Ordering::SeqCst);
 
                 if fid != 0 {
+                    crate::refresh_rate::end();
                     self.is_active.store(false, Ordering::SeqCst);
                 self.auto_session.store(false, Ordering::SeqCst);
                     self.send_custom_cmd(10, 0, 0x10001, 0);
@@ -1093,6 +1183,7 @@ impl FingerprintHal {
                 self.rearm_gen.fetch_add(1, Ordering::SeqCst);
 
                 if raw_remaining == 0 {
+                    crate::refresh_rate::end();
                     log_debug!("Enrollment completed successfully (final fid {})", fid);
                     self.is_active.store(false, Ordering::SeqCst);
                 self.auto_session.store(false, Ordering::SeqCst);
@@ -1100,45 +1191,36 @@ impl FingerprintHal {
                 }
             }
             FINGERPRINT_TEMPLATE_REMOVED => {
-                let (gid, fid) = if self.is_goodix {
-                    let p = msg.data.as_ptr() as *const u32;
-                    let gid = unsafe { *p } as i32;
-                    let fid = unsafe { *p.add(1) } as i32;
-                    (gid, fid)
-                } else {
-                    let rem_data = unsafe { &*(msg.data.as_ptr() as *const fingerprint_removed_t) };
-                    (rem_data.finger.gid as i32, rem_data.finger.fid as i32)
-                };
-                self.remove_pending.store(false, Ordering::SeqCst);
-                log_debug!("Enrollment removed via vendor callback: gid {}, fid {}", gid, fid);
-                if fid == 0 {
-                    log_warn!("Ignoring vendor removal callback with fid 0; requested fid was already reported");
+                if self.is_goodix {
+                    let ids = goodix_template_ids(&msg.data);
+                    if self.remove_pending.swap(false, Ordering::SeqCst) {
+                        log_info!("Goodix removal confirmed: {:?}", ids);
+                        let _ = cb.onEnrollmentsRemoved(&ids);
+                    }
                     return;
                 }
-                let _ = cb.onEnrollmentsRemoved(&[fid]);
+                let rem_data = unsafe { &*(msg.data.as_ptr() as *const fingerprint_removed_t) };
+                let fid = rem_data.finger.fid as i32;
+                self.remove_pending.store(false, Ordering::SeqCst);
+                if fid != 0 {
+                    let _ = cb.onEnrollmentsRemoved(&[fid]);
+                }
             }
             FINGERPRINT_TEMPLATE_ENUMERATING => {
-                let (fid, remaining) = if self.is_goodix {
-                    let p = msg.data.as_ptr() as *const u32;
-                    let fid = unsafe { *p } as i32;
-                    let remaining = unsafe { *p.add(1) } as usize;
-                    (fid, remaining)
+                let mut state = self.enumeration.lock();
+                if self.is_goodix {
+                    let ids = goodix_template_ids(&msg.data);
+                    state.accept(&ids, true);
                 } else {
                     let enum_data = unsafe { &*(msg.data.as_ptr() as *const fingerprint_enroll_t) };
-                    (enum_data.finger.fid as i32, enum_data.samples_remaining as usize)
-                };
-
-                let mut list = self.enumerated_ids.lock();
-                if fid != 0 {
-                    list.push(fid);
+                    state.accept(&[enum_data.finger.fid as i32], enum_data.samples_remaining == 0);
                 }
-                if remaining == 0 {
-                    log_debug!("Enumeration finished: {:?}", *list);
-                    self.enum_completed.store(true, Ordering::SeqCst);
-                    let _ = cb.onEnrollmentsEnumerated(&list);
+                if state.complete {
+                    self.enumeration_changed.notify_one();
                 }
             }
             FINGERPRINT_ERROR => {
+                crate::refresh_rate::end();
                 let err_code = unsafe { *(msg.data.as_ptr() as *const i32) };
                 self.is_finger_down.store(false, Ordering::SeqCst);
                 crate::hbm::set_hbm(false);
@@ -1163,6 +1245,98 @@ impl FingerprintHal {
             _ => {
                 log_debug!("Unhandled fingerprint legacy message type: {}", msg.r#type);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+
+    fn payload(ids: &[i32]) -> [u8; 96] {
+        let mut data = [0; 96];
+        for (i, id) in ids.iter().enumerate() {
+            data[i * 4..i * 4 + 4].copy_from_slice(&id.to_ne_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn goodix_enumeration_preserves_both_enrollments() {
+        let data = payload(&[1630225287, 847322901]);
+        let mut state = EnrollmentEnumeration::default();
+        state.start();
+        state.accept(&goodix_template_ids(&data), true);
+        assert_eq!(state.finish(0), Some(vec![1630225287, 847322901]));
+    }
+
+    #[test]
+    fn goodix_batch_handles_five_ids_and_zero_filled_empty_slots() {
+        assert_eq!(goodix_template_ids(&payload(&[11, 22, 33, 44, 55, 66])), vec![11, 22, 33, 44, 55]);
+        assert_eq!(goodix_template_ids(&payload(&[11, 0, 22, 11])), vec![11, 22]);
+        assert!(goodix_template_ids(&payload(&[])).is_empty());
+    }
+
+    #[test]
+    fn incomplete_enumeration_never_becomes_an_authoritative_partial_list() {
+        let mut state = EnrollmentEnumeration::default();
+        state.start();
+        state.accept(&[11], false);
+        assert_eq!(state.finish(0), None);
+        state.accept(&[22], true); // Late callback after timeout must be ignored.
+        assert_eq!(state.ids, vec![11]);
+        assert!(!state.complete);
+    }
+
+    #[test]
+    fn vendor_failure_does_not_report_an_empty_list() {
+        let mut state = EnrollmentEnumeration::default();
+        state.start();
+        state.accept(&[], true);
+        assert_eq!(state.finish(-1), None);
+        state.start();
+        state.accept(&[], true);
+        assert_eq!(state.finish(0), Some(vec![]));
+    }
+
+    #[test]
+    fn standard_stream_waits_for_last_id_and_deduplicates() {
+        let mut state = EnrollmentEnumeration::default();
+        state.start();
+        state.accept(&[11], false);
+        state.accept(&[11], false);
+        assert!(!state.complete);
+        state.accept(&[22], true);
+        assert_eq!(state.finish(0), Some(vec![11, 22]));
+        state.start();
+        assert!(state.ids.is_empty());
+    }
+
+    unsafe extern "C" fn get_id(_device: *mut fingerprint_device_t) -> u64 {
+        0x123456789abcdef0
+    }
+    unsafe extern "C" fn invalidate_id(_device: *mut fingerprint_device_t) -> u64 {
+        0xfedcba9876543210
+    }
+
+    #[test]
+    fn authenticator_id_uses_goodix_vtable_offsets() {
+        let mut device: goodix_fingerprint_device_t = unsafe { std::mem::zeroed() };
+        device.get_authenticator_id = Some(get_id);
+        device.invalidate_authenticator_id = Some(invalidate_id);
+        let ptr = &mut device as *mut _ as *mut fingerprint_device_t;
+        unsafe {
+            assert_eq!(read_authenticator_id(ptr, true, false), 0x123456789abcdef0);
+            assert_eq!(read_authenticator_id(ptr, true, true), 0xfedcba9876543210);
+        }
+    }
+
+    #[test]
+    fn authenticator_id_preserves_standard_hal_layout() {
+        let mut device: fingerprint_device_t = unsafe { std::mem::zeroed() };
+        device.get_authenticator_id = Some(get_id);
+        unsafe {
+            assert_eq!(read_authenticator_id(&mut device, false, false), 0x123456789abcdef0);
         }
     }
 }
