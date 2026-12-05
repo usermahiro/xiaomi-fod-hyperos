@@ -346,19 +346,6 @@ pub fn wake_display_pipeline() {
     log_debug!("wake_display_pipeline: injected KEY {} pulse via {} to exit doze/sleep", code, path);
 }
 
-pub const SOFOD_LOGO_HOLD_MS: u64 = 5000;
-
-pub fn try_screen_off_wake_only(
-    _hal: &Arc<crate::hal::FingerprintHal>,
-    _fired: &mut bool,
-    _pending: &mut Option<(std::time::Instant, i32, i32)>,
-    _x: i32,
-    _y: i32,
-) -> bool {
-    false
-}
-
-
 static SOFOD_REFIRE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SOFOD_REFIRE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -496,6 +483,9 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
     let dev_path = find_touchscreen_device().unwrap_or_else(|| default_path.to_string());
     let px = if px > 0 { px } else { FOD_CENTER_X };
     let py = if py > 0 { py } else { FOD_CENTER_Y };
+    // Preserve the press's original display state; the optical display may
+    // become ready while the refire worker is waiting.
+    let inject_touch = crate::hal::FingerprintHal::is_display_dpms_on();
 
     if let Err(e) = std::thread::Builder::new()
         .name("sofod_refire".to_string())
@@ -521,21 +511,25 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
                 return;
             }
 
-            log_debug!(
-                "SOFOD refire: inject DOWN px=({},{}) panel=({},{}) to {}",
-                px, py, panel_x, panel_y, dev_path
-            );
+            // Synthetic BTN_TOUCH can wake the lockscreen. While asleep, only
+            // refire the vendor capture key; HBM is controlled by the HAL.
+            if inject_touch {
+                log_debug!(
+                    "SOFOD refire: inject DOWN px=({},{}) panel=({},{}) to {}",
+                    px, py, panel_x, panel_y, dev_path
+                );
 
-            let down_events = [
-                InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
-                InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, cfg.tid),
-                InputEvent::new(EV_ABS, ABS_MT_POSITION_X, panel_x),
-                InputEvent::new(EV_ABS, ABS_MT_POSITION_Y, panel_y),
-                InputEvent::new(EV_ABS, ABS_MT_TOUCH_MAJOR, cfg.major),
-                InputEvent::new(EV_KEY, BTN_TOUCH, 1),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &down_events);
+                let down_events = [
+                    InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
+                    InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, cfg.tid),
+                    InputEvent::new(EV_ABS, ABS_MT_POSITION_X, panel_x),
+                    InputEvent::new(EV_ABS, ABS_MT_POSITION_Y, panel_y),
+                    InputEvent::new(EV_ABS, ABS_MT_TOUCH_MAJOR, cfg.major),
+                    InputEvent::new(EV_KEY, BTN_TOUCH, 1),
+                    InputEvent::new(EV_SYN, SYN_REPORT, 0),
+                ];
+                let _ = write_input_events(&mut dev, &down_events);
+            }
 
             mark_fod_key_injection();
             let key_down = [
@@ -555,14 +549,16 @@ pub fn refire_sofod_touch(px: i32, py: i32, default_path: &str) {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
 
-            log_debug!("SOFOD refire: inject UP to {}", dev_path);
-            let up_events = [
-                InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
-                InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1),
-                InputEvent::new(EV_KEY, BTN_TOUCH, 0),
-                InputEvent::new(EV_SYN, SYN_REPORT, 0),
-            ];
-            let _ = write_input_events(&mut dev, &up_events);
+            if inject_touch {
+                log_debug!("SOFOD refire: inject UP to {}", dev_path);
+                let up_events = [
+                    InputEvent::new(EV_ABS, ABS_MT_SLOT, 0),
+                    InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1),
+                    InputEvent::new(EV_KEY, BTN_TOUCH, 0),
+                    InputEvent::new(EV_SYN, SYN_REPORT, 0),
+                ];
+                let _ = write_input_events(&mut dev, &up_events);
+            }
             mark_fod_key_injection();
             let key_up = [
                 InputEvent::new(EV_KEY, FOD_KEYCODE, 0),
@@ -602,8 +598,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                 let mut cur_x: i32 = -1;
                 let mut cur_y: i32 = -1;
                 let mut touch_active = false;
-                let mut wake_fired = false;
-                let mut pending_capture: Option<(std::time::Instant, i32, i32)> = None;
 
                 let event_size = std::mem::size_of::<InputEvent>();
                 let mut buf = vec![0u8; event_size * 16];
@@ -649,8 +643,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             if event.value == -1 {
                                                 cancel_sofod_refire();
                                                 touch_active = false;
-                                                wake_fired = false;
-                                                pending_capture = None;
                                                 cur_x = -1;
                                                 cur_y = -1;
                                                 if is_down {
@@ -679,16 +671,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                 match target {
                                                     Some((tx, ty)) => {
                                                         if is_inside_fod_area(tx, ty) {
-                                                            if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, tx, ty) {
-                                                                continue;
-                                                            }
-                                                            if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                                wake_display_pipeline();
-                                                                for _ in 0..40 {
-                                                                    if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                                                }
-                                                            }
                                                             if screen_state != 1 {
                                                                 acquire_wakelock("mahiro_udfps_fod_wake");
                                                             }
@@ -727,17 +709,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                                 };
                                                 if let Some((tx, ty)) = target {
                                                     if is_inside_fod_area(tx, ty) {
-                                                        if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, tx, ty) {
-                                                            continue;
-                                                        }
-                                                        if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                            wake_display_pipeline();
-                                                            std::thread::sleep(std::time::Duration::from_millis(60));
-                                                            for _ in 0..40 {
-                                                                if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                                std::thread::sleep(std::time::Duration::from_millis(25));
-                                                            }
-                                                        }
                                                         if screen_state != 1 {
                                                             acquire_wakelock("mahiro_udfps_fod_wake");
                                                         }
@@ -760,8 +731,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                             } else if event.value == 0 {
                                                 cancel_sofod_refire();
                                                 touch_active = false;
-                                                wake_fired = false;
-                                                pending_capture = None;
                                                 cur_x = -1;
                                                 cur_y = -1;
                                                 if is_down {
@@ -775,17 +744,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                                     } else if event.type_ == EV_SYN && event.code == 0 {
                                         if touch_active && !is_down && hal.get_screen_state() != 1 {
                                             if is_inside_fod_area(cur_x, cur_y) {
-                                                if try_screen_off_wake_only(&hal, &mut wake_fired, &mut pending_capture, cur_x, cur_y) {
-                                                    continue;
-                                                }
-                                                if !crate::hal::FingerprintHal::is_display_dpms_on() {
-                                                    wake_display_pipeline();
-                                                    std::thread::sleep(std::time::Duration::from_millis(60));
-                                                    for _ in 0..40 {
-                                                        if crate::hal::FingerprintHal::is_display_dpms_on() { break; }
-                                                        std::thread::sleep(std::time::Duration::from_millis(25));
-                                                    }
-                                                }
                                                 log_debug!("FOD touch coordinate confirmed via SYN_REPORT at ({}, {}) -> activating HBM and capture", cur_x, cur_y);
                                                 is_down = true;
                                                 last_down_time = std::time::Instant::now();
@@ -809,33 +767,6 @@ pub fn start_screen_off_touch_monitor(hal: Arc<crate::hal::FingerprintHal>) {
                         }
                         log_warn!("Poll error: {err}, re-opening...");
                         break;
-                    }
-
-                    if let Some((t0, px, py)) = pending_capture {
-                        let el = t0.elapsed();
-                        if el >= std::time::Duration::from_millis(1500) {
-                            log_warn!("SOFOD fake: display did not come on within 1500ms, giving up");
-                            pending_capture = None;
-                        } else if crate::hal::FingerprintHal::is_display_dpms_on()
-                            && el >= std::time::Duration::from_millis(120)
-                        {
-                            pending_capture = None;
-                            let mut waited = 0;
-                            while !hal.is_active() && waited < 1500 {
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                                waited += 20;
-                            }
-                            if !hal.is_active() {
-                                log_debug!("SOFOD fake: framework session not active after {}ms -> starting authenticate", waited);
-                                hal.start_auto_authenticate();
-                            }
-                            acquire_wakelock("mahiro_udfps_fod_wake");
-                            log_debug!("SOFOD fake: display on, finger still held at ({}, {}) -> auto capture", px, py);
-                            is_down = true;
-                            last_down_time = std::time::Instant::now();
-                            hal.on_pointer_down(px, py, 0.0, 0.0);
-                            refire_sofod_touch(px, py, &path);
-                        }
                     }
 
                     if is_down && !hal.is_finger_down() {

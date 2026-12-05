@@ -159,6 +159,27 @@ cmd 1011 and HBM never lights while the screen is on / while scrolling.
 Verified: screen-off tap produces `Authentication SUCCEEDED`; screen-on tap
 produces no HBM activity.
 
+### SOFOD capture without waking the lockscreen
+
+The touch monitor requests optical display readiness through the existing MIUI
+vendor acquired event, without injecting a wake/power key. It waits
+asynchronously for the optical panel before enabling HBM and sending capture.
+Waiting stops after 500 ms, and stale work is rejected after release or another
+press. Optical capture needs HBM
+illumination; this does not require waking the full lockscreen.
+
+The capture-key refire omits synthetic touchscreen DOWN/UP events when the
+press began asleep. The wake-key fallback runs only after a successful match.
+
+The offline build and all 12 existing library tests pass. These tests cover
+enumeration and refresh-rate restoration; they do not validate screen-off
+capture. A temporary hardware test build starts and initializes the Goodix HAL
+and touch monitor, with both saved fingerprint records preserved. Two device
+trials with the revised timing unlocked on the first press; the user confirmed
+it works. The optical panel became ready after 42 and 55 ms, and PowerManager
+woke the device after authentication succeeded. Failed-match behavior and
+ordinary enrollment/cancellation still need separate device validation.
+
 ## FOD press animation (no SystemUI smali edits)
 MIUI only starts the pressed-icon animation when the HAL reports a vendor
 acquired event. The wrapper emits, from the bridge itself:

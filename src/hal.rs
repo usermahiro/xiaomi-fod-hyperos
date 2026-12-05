@@ -963,7 +963,7 @@ impl FingerprintHal {
         unsafe { read_authenticator_id(self.device, self.is_goodix, true) }
     }
 
-    pub fn on_pointer_down(&self, x: i32, y: i32, _minor: f32, _major: f32) {
+    pub fn on_pointer_down(self: &Arc<Self>, x: i32, y: i32, _minor: f32, _major: f32) {
         if (x != 0 || y != 0) && !crate::input::is_inside_fod_area(x, y) {
             log_debug!(
                 "on_pointer_down at ({}, {}) rejected: outside calibrated FOD area (center: {}, {}, radius: {})",
@@ -994,6 +994,7 @@ impl FingerprintHal {
             log_debug!("Duplicate pointer_down ignored");
             return;
         }
+        let generation = self.rearm_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         self.step_captured.store(false, Ordering::SeqCst);
         self.auth_rearm_count.store(0, Ordering::SeqCst);
         log_debug!(
@@ -1011,26 +1012,71 @@ impl FingerprintHal {
 
         if screen_state != 1 {
             crate::input::acquire_wakelock("mahiro_udfps_fod_wake");
+            // MIUI vendor 22 above requests the optical display mode without
+            // waking the lockscreen. Capture must wait for that transition;
+            // otherwise the first press only prepares the panel.
+            let hal = Arc::clone(self);
+            if let Err(error) = std::thread::Builder::new()
+                .name("sofod_capture".into())
+                .spawn(move || {
+                    let started = std::time::Instant::now();
+                    while !Self::is_display_dpms_on() {
+                        if !hal.capture_is_current(generation) {
+                            return;
+                        }
+                        if started.elapsed() >= std::time::Duration::from_millis(500) {
+                            log_warn!("SOFOD optical panel did not become ready within 500ms");
+                            if hal.capture_is_current(generation) {
+                                hal.on_pointer_up();
+                            }
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    log_info!("SOFOD optical panel ready after {}ms", started.elapsed().as_millis());
+                    hal.start_optical_capture(generation);
+                })
+            {
+                log_warn!("Could not start SOFOD capture worker: {error}");
+                self.on_pointer_up();
+            }
+            return;
         }
 
+        self.start_optical_capture(generation);
+    }
+
+    fn capture_is_current(&self, generation: u32) -> bool {
+        self.rearm_gen.load(Ordering::SeqCst) == generation
+            && self.is_active()
+            && self.is_finger_down.load(Ordering::SeqCst)
+            && self.finger_held.load(Ordering::SeqCst)
+    }
+
+    fn start_optical_capture(&self, generation: u32) {
+        if !self.capture_is_current(generation) {
+            return;
+        }
         crate::hbm::set_hbm(true);
 
-        if !self.is_finger_down.load(Ordering::SeqCst) {
+        if !self.capture_is_current(generation) {
             log_debug!("Finger lifted during optical sync delay, aborting capture");
-            crate::hbm::set_hbm(false);
-            if self.get_screen_state() == 0 {
-                crate::input::release_wakelock("mahiro_udfps_fod_wake");
+            if !self.is_finger_down.load(Ordering::SeqCst)
+                || self.rearm_gen.load(Ordering::SeqCst) == generation
+            {
+                crate::hbm::set_hbm(false);
             }
             return;
         }
 
         std::thread::sleep(std::time::Duration::from_millis(5));
 
-        if !self.is_finger_down.load(Ordering::SeqCst) {
+        if !self.capture_is_current(generation) {
             log_debug!("Finger lifted during settling delay, aborting capture");
-            crate::hbm::set_hbm(false);
-            if self.get_screen_state() == 0 {
-                crate::input::release_wakelock("mahiro_udfps_fod_wake");
+            if !self.is_finger_down.load(Ordering::SeqCst)
+                || self.rearm_gen.load(Ordering::SeqCst) == generation
+            {
+                crate::hbm::set_hbm(false);
             }
             return;
         }
