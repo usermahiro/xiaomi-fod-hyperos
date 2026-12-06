@@ -1046,7 +1046,11 @@ impl FingerprintHal {
         self.start_optical_capture(generation);
     }
 
-    fn capture_is_current(&self, generation: u32) -> bool {
+    pub(crate) fn capture_generation(&self) -> u32 {
+        self.rearm_gen.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn capture_is_current(&self, generation: u32) -> bool {
         self.rearm_gen.load(Ordering::SeqCst) == generation
             && self.is_active()
             && self.is_finger_down.load(Ordering::SeqCst)

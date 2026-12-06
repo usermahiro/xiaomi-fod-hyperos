@@ -168,8 +168,17 @@ Waiting stops after 500 ms, and stale work is rejected after release or another
 press. Optical capture needs HBM
 illumination; this does not require waking the full lockscreen.
 
-The capture-key refire omits synthetic touchscreen DOWN/UP events when the
-press began asleep. The wake-key fallback runs only after a successful match.
+The SOFOD key refire waits for HBM readiness, then creates a fresh vendor-key
+edge after the short hardware gesture pulse. It does not synthesize touchscreen
+DOWN/UP events. Pending work is generation-checked; key release follows capture
+completion or physical release, bounded to 1–2.5 seconds. This avoids overlapping
+the initial gesture pulse and an unconditional 350 ms release during capture.
+The wake-key fallback runs only after a successful match.
+
+This timing revision is a hardware-test candidate. It passes the offline build
+and existing unit tests, but has not yet been deployed for a device trial. The
+currently running device HAL remains the previously confirmed build; compare its
+SHA-256 with the commit/deployment notes before installing this candidate.
 
 The offline build and all 12 existing library tests pass. These tests cover
 enumeration and refresh-rate restoration; they do not validate screen-off
